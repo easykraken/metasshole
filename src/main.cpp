@@ -1,155 +1,105 @@
-// #include <Arduino.h>
-// #include "RF24.h"
-// #include <SPI.h>
-// // #include <ezButton.h>
-// #include <WiFi.h>
-// #include "esp_random.h"
+#include <Arduino.h>
+#include <BLEDevice.h>
+#include <BLEUtils.h>
+#include <BLEScan.h>
+#include <BLEAdvertisedDevice.h>
 
-// SPIClass *sp = nullptr;
-// SPIClass *hp = nullptr;
+// --- CONFIGURATION ---
+String targetMAC = "F7:CC:E1:EB:05:A8";
+String targetName = "rhythm";
 
-// RF24 radio(16, 15, 16000000);  // HSPI
-// RF24 radio1(22, 21, 16000000); // VSPI
+// --- SETTINGS ---
+bool discoveryMode = true;
+int scanTime = 1; // Scan duration in seconds
+bool targetDetectedInThisScan = false;
+BLEScan *pBLEScan;
 
-// unsigned int flag = 0;
-// unsigned int flagv = 0;
-// int ch = 45;
-// int ch1 = 45;
+// --- GLOBAL STATE TRACKING ---
+String currentTargetMac = "";
+String currentTargetName = "";
+int currentTargetRssi = -127;
 
-// #define BEHAVIOR_MODE 2
-// // ezButton toggleSwitch(33);
+// Variables to track what was LAST printed to prevent serial flooding
+String lastPrintedMac = "";
+int lastPrintedRssi = -127;
 
-// void two()
-// {
-//   if (flagv == 0)
-//     ch1 += 4;
-//   else
-//     ch1 -= 4;
-//   if (flag == 0)
-//     ch += 2;
-//   else
-//     ch -= 2;
+class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
+{
+  void onResult(BLEAdvertisedDevice advertisedDevice)
+  {
+    String foundMAC = String(advertisedDevice.getAddress().toString().c_str());
+    String foundName = String(advertisedDevice.getName().c_str());
+    int rssi = advertisedDevice.getRSSI();
 
-//   if ((ch1 > 79) && (flagv == 0))
-//     flagv = 1;
-//   else if ((ch1 < 2) && (flagv == 1))
-//     flagv = 0;
+    foundMAC.toUpperCase();
+    String upperTargetMAC = targetMAC;
+    upperTargetMAC.toUpperCase();
 
-//   if ((ch > 79) && (flag == 0))
-//     flag = 1;
-//   else if ((ch < 2) && (flag == 1))
-//     flag = 0;
+    // Match if MAC matches OR if targetName is set and matches (case-insensitive)
+    bool isTarget = (foundMAC == upperTargetMAC) ||
+                     (targetName != "" && foundName.equalsIgnoreCase(targetName));
 
-//   radio.setChannel(ch);
-//   radio1.setChannel(ch1);
-//   Serial.printf("SWEEP: ch=%d ch1=%d\n", ch, ch1);
-// }
+    if (isTarget)
+    {
+      // 1. TARGET FOUND: Update globals
+      targetDetectedInThisScan = true;
+      currentTargetMac = foundMAC;
+      currentTargetName = (foundName == "" || foundName == "Unknown") ? "Target" : foundName;
+      currentTargetRssi = rssi;
+    }
+    else if (discoveryMode)
+    {
+      // 2. DISCOVERY: Serial ONLY
+      String displayName = (foundName == "" || foundName == "Unknown") ? "Unknown" : foundName;
+      // Serial.printf("[DISCOVERY] Name: %s | MAC: %s | RSSI: %d\n",
+      //               displayName.c_str(), foundMAC.c_str(), rssi);
+    }
+  }
+};
 
-// void one()
-// {
-//   radio1.setChannel(random(80));
-//   radio.setChannel(random(80));
-//   delayMicroseconds(random(60));
-//   Serial.printf("HOP: ch=%d ch1=%d\n", radio.getChannel(), radio1.getChannel());
-// }
-
-// void initSP()
-// {
-//   sp = new SPIClass(VSPI);
-//   sp->begin();
-//   if (radio1.begin(sp))
-//   {
-//     Serial.println("SP Started !!!");
-//     radio1.setAutoAck(false);
-//     radio1.stopListening();
-//     radio1.setRetries(0, 0);
-//     radio1.setPALevel(RF24_PA_MAX, true);
-//     radio1.setDataRate(RF24_2MBPS);
-//     radio1.setCRCLength(RF24_CRC_DISABLED);
-//     radio1.printPrettyDetails();
-//     radio1.startConstCarrier(RF24_PA_MAX, ch1);
-//   }
-//   else
-//   {
-//     Serial.println("SP couldn't start !!!");
-//   }
-// }
-
-// void initHP()
-// {
-//   hp = new SPIClass(HSPI);
-//   hp->begin();
-//   if (radio.begin(hp))
-//   {
-//     Serial.println("HP Started !!!");
-//     radio.setAutoAck(false);
-//     radio.stopListening();
-//     radio.setRetries(0, 0);
-//     radio.setPALevel(RF24_PA_MAX, true);
-//     radio.setDataRate(RF24_2MBPS);
-//     radio.setCRCLength(RF24_CRC_DISABLED);
-//     radio.printPrettyDetails();
-//     radio.startConstCarrier(RF24_PA_MAX, ch);
-//   }
-//   else
-//   {
-//     Serial.println("HP couldn't start !!!");
-//   }
-// }
-
-// void setup()
-// {
-//   Serial.begin(115200);
-//   WiFi.mode(WIFI_OFF); // Safely frees RAM on HUZZAH32
-//   // toggleSwitch.setDebounceTime(50); // Removed
-
-//   initHP();
-//   initSP();
-
-//   randomSeed(esp_random()); // Hardware entropy
-// }
-
-// void loop()
-// {
-// #if BEHAVIOR_MODE == 2
-//   two();
-// #else
-//   one();
-// #endif
-//   delay(2); // Allow NRF24 SPI register update to settle
-// }
-
-
-#include <Adafruit_NeoPixel.h>
-
-// Define the NeoPixel pin and number of pixels
-#define PIN_NEO_PIXEL 0      // Pin 0 for the onboard NeoPixel on many Adafruit ESP32 boards
-#define PIXEL_COUNT 1        // There is one onboard NeoPixel
-
-// Parameter 1 = number of pixels in strip
-// Parameter 2 = Arduino pin number (most boards use 0)
-// Parameter 3 = pixel type flags, add NEO_KHZ800 (800 KHz) or NEO_KHZ400 (400 KHz) as appropriate
-Adafruit_NeoPixel pixels(PIXEL_COUNT, PIN_NEO_PIXEL, NEO_GRB + NEO_KHZ800);
-
-void setup() {
-  // Initialize serial communication
+void setup()
+{
   Serial.begin(115200);
-  // Initialize the NeoPixel strip object
-  pixels.begin();
-  // Set the brightness (optional, 0-255)
-  //pixels.setBrightness(50); // Set brightness to ~20% (50/255)
-  // Turn off all pixels initially
-  pixels.show();
+  delay(1000);
+  Serial.println("--- SYSTEM STARTING ---");
+
+  Serial.println("Starting BLE Scan...");
+  BLEDevice::init("");
+  pBLEScan = BLEDevice::getScan();
+  pBLEScan->setAdvertisedDeviceCallbacks(new MyAdvertisedDeviceCallbacks());
+  pBLEScan->setActiveScan(true);
+  pBLEScan->setInterval(100);
+  pBLEScan->setWindow(99);
+  Serial.println("BLE Scan Active. Waiting for target...");
 }
 
-void loop() {
-  // Set the first pixel (index 0) to red (R, G, B)
-  pixels.setPixelColor(0, pixels.Color(0, 255, 200));
-  pixels.show();   // Update the NeoPixel to show the color
-  delay(500);      // Wait for 500 milliseconds
+void loop()
+{
+  targetDetectedInThisScan = false;
+  pBLEScan->start(scanTime, false);
 
-  // Turn the pixel off
-  pixels.clear();  // Set all pixel colors to off
-  pixels.show();   // Update the NeoPixel
-  delay(500);      // Wait for 500 milliseconds
+  if (targetDetectedInThisScan)
+  {
+    // Scenario A: New MAC detected -> Print Full Info
+    if (currentTargetMac != lastPrintedMac)
+    {
+      Serial.println("\n!!! TARGET IDENTIFIED !!!");
+      Serial.printf("Name: %s\n", currentTargetName.c_str());
+      Serial.printf("MAC: %s\n", currentTargetMac.c_str());
+      Serial.printf("RSSI: %d dBm\n", currentTargetRssi);
+      Serial.println("------------------------------");
+
+      lastPrintedMac = currentTargetMac;
+      lastPrintedRssi = currentTargetRssi;
+    }
+    // Scenario B: Signal changed significantly -> Print RSSI Update
+    else if (abs(currentTargetRssi - lastPrintedRssi) >= 2)
+    {
+      Serial.printf("[RSSI UPDATE] %d dBm\n", currentTargetRssi);
+      lastPrintedRssi = currentTargetRssi;
+    }
+  }
+
+  pBLEScan->clearResults();
+  delay(100);
 }
