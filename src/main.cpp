@@ -55,8 +55,31 @@ unsigned long lastDebounceTimeC = 0;
 const long debounceDelay = 50;
 
 RF24 radio(CE_PIN, CSN_PIN);
-bool isSenderActive = false; // State variable to control transmission
 bool radioReady = false;     // True only if radio.begin() succeeded
+
+// --- JAMMER STATE ---
+bool isJamming = false;    // True while constant-carrier noise is active
+unsigned int jamFlag = 0;  // Sweep direction (0 = climbing, 1 = descending)
+int jamCh = 45;            // Current carrier channel
+
+// Sweep coverage strategy. FULL walks the whole 2.4GHz band (wide, low dwell);
+// BLE_ADV parks only on the 3 BLE advertising channels (narrow, high dwell).
+enum SweepMode
+{
+  SWEEP_FULL = 0,
+  SWEEP_BLE_ADV = 1,
+  SWEEP_MODE_COUNT = 2
+};
+int sweepMode = SWEEP_FULL;
+
+// BLE advertising channels 37/38/39 = 2402/2426/2480 MHz -> nRF24 ch 2/26/80.
+const uint8_t bleAdvChannels[] = {2, 26, 80};
+uint8_t bleAdvIndex = 0;
+
+const char *sweepModeName(int mode)
+{
+  return (mode == SWEEP_BLE_ADV) ? "BLE-ADV" : "FULL";
+}
 
 // --- OLED FUNCTION ---
 void updateOLEDTarget(String name, String mac, int rssi, bool fullRefresh)
@@ -257,7 +280,7 @@ void setup()
   Serial.print(", C:");
   Serial.println(testC);
 
-  isSenderActive = false; // Start with sending disabled
+  isJamming = false; // Start with jammer disarmed
 
   // --- NRF24L01+ Setup --
   radioReady = radio.begin(); // Initialize the radio hardware connection
@@ -280,6 +303,55 @@ void setup()
   pBLEScan->setInterval(100);
   pBLEScan->setWindow(99);
   Serial.println("BLE Scan Initialized.");
+}
+
+// --- JAMMER CONTROL ---
+// Reconfigure the single nRF24 for constant-carrier output and start emitting.
+// The carrier is later swept across channels by jamSweep(). Caller is
+// responsible for having stopped the BLE scan first (same 2.4GHz band).
+void startJamming()
+{
+  if (!radioReady)
+  {
+    Serial.println("[WARN] Radio not ready — cannot jam. Check CE/CSN wiring.");
+    return;
+  }
+  radio.setAutoAck(false);
+  radio.stopListening();
+  radio.setRetries(0, 0);
+  radio.setPALevel(RF24_PA_MAX, true);
+  radio.setDataRate(RF24_2MBPS);
+  radio.setCRCLength(RF24_CRC_DISABLED);
+  radio.startConstCarrier(RF24_PA_MAX, jamCh);
+  isJamming = true;
+  Serial.println("\n[SYSTEM] Jammer ARMED — constant-carrier sweep active.");
+}
+
+void stopJamming()
+{
+  if (radioReady)
+  {
+    radio.stopConstCarrier();
+  }
+  isJamming = false;
+  Serial.println("\n[SYSTEM] Jammer DISARMED.");
+}
+
+// Bounce the carrier across channels 2..79. startConstCarrier() is left running;
+// setChannel() simply moves the active carrier (same technique as blue-noise).
+void jamSweep()
+{
+  if (jamFlag == 0)
+    jamCh += 2;
+  else
+    jamCh -= 2;
+
+  if ((jamCh > 79) && (jamFlag == 0))
+    jamFlag = 1;
+  else if ((jamCh < 2) && (jamFlag == 1))
+    jamFlag = 0;
+
+  radio.setChannel(jamCh);
 }
 
 // --- BUTTON HANDLING FUNCTION ---
@@ -313,7 +385,7 @@ void handleButtons()
     buttonAPressed = false;
   }
 
-  // Button B: Pause nRF24 (active low)
+  // Button B: Arm jammer (force-arm allowed) (active low)
   if (currentButtonB == LOW)
   {
     if (!buttonBPressed)
@@ -322,14 +394,25 @@ void handleButtons()
       delay(50); // Debounce delay
       if (digitalRead(BUTTON_B_PIN) == LOW)
       {
-        if (isSenderActive)
+        if (!isJamming)
         {
-          isSenderActive = false;
-          Serial.println("\n[SYSTEM] nRF24 Paused");
+          if (!targetDetectedInThisScan)
+          {
+            Serial.println("\n[SYSTEM] Force-arming jammer (no target currently on screen).");
+          }
+          // Stop BLE first — scanning and jamming can't share the 2.4GHz band.
+          scanningEnabled = false;
+          if (scanInProgress)
+          {
+            pBLEScan->stop();
+            scanInProgress = false;
+          }
+          pBLEScan->clearResults();
+          startJamming();
         }
         else
         {
-          Serial.println("\n[SYSTEM] Button B pressed (nRF24 already paused)");
+          Serial.println("\n[SYSTEM] Button B pressed (jammer already armed)");
         }
       }
     }
@@ -339,7 +422,7 @@ void handleButtons()
     buttonBPressed = false;
   }
 
-  // Button C: Resume nRF24 (active low)
+  // Button C: Disarm jammer and resume hunting (active low)
   if (currentButtonC == LOW)
   {
     if (!buttonCPressed)
@@ -348,18 +431,15 @@ void handleButtons()
       delay(50); // Debounce delay
       if (digitalRead(BUTTON_C_PIN) == LOW)
       {
-        if (!isSenderActive)
+        if (isJamming)
         {
-          isSenderActive = true;
-          Serial.println("\n[SYSTEM] nRF24 Resumed");
-          if (!radioReady)
-          {
-            Serial.println("[WARN] Radio not initialized — transmit will stay idle. Check CE/CSN wiring.");
-          }
+          stopJamming();
+          scanningEnabled = true; // resume hunting
+          lastDrawnMac = "";      // force a fresh OLED redraw
         }
         else
         {
-          Serial.println("\n[SYSTEM] Button C pressed (nRF24 already active)");
+          Serial.println("\n[SYSTEM] Button C pressed (jammer already disarmed)");
         }
       }
     }
@@ -377,10 +457,52 @@ void scanCompleteCB(BLEScanResults results)
   scanFinished = true;
 }
 
+// Static "JAMMING" screen showing the last-known target. Throttled so the
+// fast sweep loop doesn't hammer the I2C bus every iteration.
+void showJamming()
+{
+  static unsigned long lastDraw = 0;
+  unsigned long currentTime = millis();
+  if (currentTime - lastDraw < 200)
+  {
+    return;
+  }
+  lastDraw = currentTime;
+
+  display.clearDisplay();
+  display.setTextColor(SH110X_WHITE);
+  display.setTextSize(2);
+  display.setCursor(0, 0);
+  display.println("JAMMING");
+
+  display.setTextSize(1);
+  display.setCursor(0, 22);
+  display.print("Target: ");
+  display.println(currentTargetName == "" ? "(none)" : currentTargetName);
+  display.setCursor(0, 33);
+  display.println(currentTargetMac == "" ? "--" : currentTargetMac);
+
+  display.setCursor(0, 50);
+  display.print("Carrier ch=");
+  display.println(jamCh);
+  display.display();
+}
+
 void loop()
 {
   // --- Button Input Handling (NON-BLOCKING) ---
   handleButtons();
+
+  // --- Jamming Mode ---
+  // While armed, BLE is off and the radio emits a swept constant carrier.
+  // Everything below is skipped so we don't touch the BLE stack.
+  if (isJamming)
+  {
+    jamSweep();
+    showJamming();
+    delay(2); // let the nRF24 SPI register update settle between hops
+    return;
+  }
 
   // --- BLE Scan Logic (NON-BLOCKING) ---
   if (scanningEnabled)
@@ -433,27 +555,5 @@ void loop()
     // Show paused state
     showScanning(false);
     lastDrawnMac = "";
-  }
-
-  // --- Sender Logic (Non-blocking) ---
-  static unsigned long lastSendTime = 0;
-  const long interval = 2000;
-
-  if (millis() - lastSendTime >= interval && isSenderActive && radioReady)
-  {
-    lastSendTime = millis();
-    char text[32] = "Hello from nRF!";
-    const char pipeName[] = "TEST_PIPE";
-    radio.openWritingPipe((uint8_t *)pipeName);
-    bool success = radio.write(&text, sizeof(text));
-
-    if (success)
-    {
-      Serial.println("\n--- Data sent successfully! ---");
-    }
-    else
-    {
-      Serial.println("\n!!! Transmitting !!!");
-    }
   }
 }
