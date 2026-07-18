@@ -228,6 +228,33 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
   }
 };
 
+// Initialize (or re-initialize) the nRF24 and report what the SPI bus says.
+// Sets radioReady and distinguishes the two failure modes:
+//   - begin() fails            -> nothing answering (wiring: SCK/MO/MI, CE, CSN)
+//   - begin() ok but not chip  -> flaky bus (usually POWER: add decoupling cap)
+bool initRadio()
+{
+  bool begun = radio.begin();
+  bool connected = radio.isChipConnected();
+  radioReady = begun && connected;
+
+  if (radioReady)
+  {
+    Serial.println("[RADIO] OK — nRF24 responding on SPI.");
+  }
+  else if (begun && !connected)
+  {
+    Serial.println("[RADIO] begin() ok but isChipConnected() FALSE — flaky bus. "
+                   "Suspect POWER (add 10-100uF cap across V+/GND) or a loose SPI wire.");
+  }
+  else
+  {
+    Serial.println("[RADIO] begin() FAILED — nothing answering. "
+                   "Check SPI wiring (SCK/MO/MI) and CE=A0 / CSN=A1.");
+  }
+  return radioReady;
+}
+
 void setup()
 {
   // Initialize Serial communication
@@ -283,17 +310,7 @@ void setup()
   isJamming = false; // Start with jammer disarmed
 
   // --- NRF24L01+ Setup --
-  radioReady = radio.begin(); // Initialize the radio hardware connection
-
-  if (radioReady)
-  {
-    radio.setChannel(108);
-    Serial.println("nRF24L01+ Radio Initialized.");
-  }
-  else
-  {
-    Serial.println("ERROR: nRF24L01+ not responding! Check CE/CSN wiring. Transmit disabled.");
-  }
+  initRadio(); // Sets radioReady and prints a diagnostic verdict
 
   // BLE Scan Initialization
   BLEDevice::init("");
@@ -311,10 +328,16 @@ void setup()
 // responsible for having stopped the BLE scan first (same 2.4GHz band).
 void startJamming()
 {
+  // radioReady latches at boot; a brownout there would lock jamming out for the
+  // whole session. Retry init on arm so a recovered/late radio can still come up.
   if (!radioReady)
   {
-    Serial.println("[WARN] Radio not ready — cannot jam. Check CE/CSN wiring.");
-    return;
+    Serial.println("[SYSTEM] Radio not ready — retrying init before arming...");
+    if (!initRadio())
+    {
+      Serial.println("[WARN] Radio still not responding — cannot jam.");
+      return;
+    }
   }
   radio.setAutoAck(false);
   radio.stopListening();
@@ -337,10 +360,20 @@ void stopJamming()
   Serial.println("\n[SYSTEM] Jammer DISARMED.");
 }
 
-// Bounce the carrier across channels 2..79. startConstCarrier() is left running;
-// setChannel() simply moves the active carrier (same technique as blue-noise).
+// Move the active carrier one step. startConstCarrier() is left running;
+// setChannel() simply retunes it (same technique as blue-noise).
 void jamSweep()
 {
+  if (sweepMode == SWEEP_BLE_ADV)
+  {
+    // Cycle only the 3 BLE advertising channels -> ~33% dwell on each.
+    bleAdvIndex = (bleAdvIndex + 1) % (sizeof(bleAdvChannels) / sizeof(bleAdvChannels[0]));
+    jamCh = bleAdvChannels[bleAdvIndex];
+    radio.setChannel(jamCh);
+    return;
+  }
+
+  // SWEEP_FULL: bounce the carrier across the whole band, channels 2..79.
   if (jamFlag == 0)
     jamCh += 2;
   else
@@ -374,9 +407,18 @@ void handleButtons()
       delay(50); // Debounce delay
       if (digitalRead(BUTTON_A_PIN) == LOW)
       {
-        scanningEnabled = !scanningEnabled;
-        Serial.printf("\n[SYSTEM] BLE Scanning %s\n", scanningEnabled ? "Resumed" : "Paused");
-        lastDrawnMac = ""; // Clear display data on state change
+        if (isJamming)
+        {
+          // While jamming, A cycles the sweep coverage strategy.
+          sweepMode = (sweepMode + 1) % SWEEP_MODE_COUNT;
+          Serial.printf("\n[SYSTEM] Sweep mode: %s\n", sweepModeName(sweepMode));
+        }
+        else
+        {
+          scanningEnabled = !scanningEnabled;
+          Serial.printf("\n[SYSTEM] BLE Scanning %s\n", scanningEnabled ? "Resumed" : "Paused");
+          lastDrawnMac = ""; // Clear display data on state change
+        }
       }
     }
   }
@@ -482,7 +524,11 @@ void showJamming()
   display.setCursor(0, 33);
   display.println(currentTargetMac == "" ? "--" : currentTargetMac);
 
-  display.setCursor(0, 50);
+  display.setCursor(0, 44);
+  display.print("Mode: ");
+  display.println(sweepModeName(sweepMode));
+
+  display.setCursor(0, 55);
   display.print("Carrier ch=");
   display.println(jamCh);
   display.display();
