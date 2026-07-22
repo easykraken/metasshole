@@ -36,8 +36,10 @@ String lastDrawnMac = "";
 int lastDrawnRssi = -127;
 
 // --- BUTTONS CONFIG ---
-const int CE_PIN = 26;
-const int CSN_PIN = 25;
+const int CE_PIN = 25;  // A1  (radio 1 CE)
+const int CSN_PIN = 26; // A0  (radio 1 CSN)
+const int CE2_PIN = 27;  // D27 (radio 2 CE)
+const int CSN2_PIN = 33; // D33 (radio 2 CSN)
 int COUNT = 0;
 
 #define BUTTON_A 15
@@ -54,13 +56,18 @@ unsigned long lastDebounceTimeB = 0;
 unsigned long lastDebounceTimeC = 0;
 const long debounceDelay = 50;
 
+// Both radios share the default SPI bus (SCK/MO/MI); each has its own CE/CSN.
 RF24 radio(CE_PIN, CSN_PIN);
-bool radioReady = false;     // True only if radio.begin() succeeded
+RF24 radio2(CE2_PIN, CSN2_PIN);
+bool radioReady = false;  // True only if radio.begin() succeeded
+bool radioReady2 = false; // True only if radio2.begin() succeeded
 
 // --- JAMMER STATE ---
 bool isJamming = false;    // True while constant-carrier noise is active
-unsigned int jamFlag = 0;  // Sweep direction (0 = climbing, 1 = descending)
-int jamCh = 45;            // Current carrier channel
+unsigned int jamFlag = 0;  // Radio 1 sweep direction (0 = climbing, 1 = descending)
+unsigned int jamFlag2 = 0; // Radio 2 sweep direction
+int jamCh = 45;            // Radio 1 current carrier channel
+int jamCh2 = 20;           // Radio 2 current carrier channel (offset from radio 1)
 
 // Sweep coverage strategy. FULL walks the whole 2.4GHz band (wide, low dwell);
 // BLE_ADV parks only on the 3 BLE advertising channels (narrow, high dwell).
@@ -228,31 +235,40 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
   }
 };
 
-// Initialize (or re-initialize) the nRF24 and report what the SPI bus says.
-// Sets radioReady and distinguishes the two failure modes:
-//   - begin() fails            -> nothing answering (wiring: SCK/MO/MI, CE, CSN)
-//   - begin() ok but not chip  -> flaky bus (usually POWER: add decoupling cap)
+// Report a single radio's init verdict and return whether it's usable.
+static bool probeRadio(RF24 &r, const char *tag)
+{
+  bool begun = r.begin();
+  bool ready = begun && r.isChipConnected();
+  if (ready)
+    Serial.printf("[%s] OK — responding on SPI.\n", tag);
+  else if (begun)
+    Serial.printf("[%s] begin() ok but not connected — flaky bus (POWER: add "
+                  "10-100uF cap across V+/GND) or loose SPI wire.\n", tag);
+  else
+    Serial.printf("[%s] begin() FAILED — nothing answering. Check SCK/MO/MI "
+                  "(shared) and this radio's CE/CSN.\n", tag);
+  return ready;
+}
+
+// Initialize (or re-initialize) both nRF24s on the shared SPI bus.
+// Deselects BOTH chip-selects first: a floating CSN on the shared bus corrupts
+// the other radio's transactions, so both must be driven HIGH before probing.
 bool initRadio()
 {
-  bool begun = radio.begin();
-  bool connected = radio.isChipConnected();
-  radioReady = begun && connected;
+  pinMode(CSN_PIN, OUTPUT);  digitalWrite(CSN_PIN, HIGH);
+  pinMode(CSN2_PIN, OUTPUT); digitalWrite(CSN2_PIN, HIGH);
+  pinMode(CE_PIN, OUTPUT);   digitalWrite(CE_PIN, LOW);
+  pinMode(CE2_PIN, OUTPUT);  digitalWrite(CE2_PIN, LOW);
 
-  if (radioReady)
-  {
-    Serial.println("[RADIO] OK — nRF24 responding on SPI.");
-  }
-  else if (begun && !connected)
-  {
-    Serial.println("[RADIO] begin() ok but isChipConnected() FALSE — flaky bus. "
-                   "Suspect POWER (add 10-100uF cap across V+/GND) or a loose SPI wire.");
-  }
-  else
-  {
-    Serial.println("[RADIO] begin() FAILED — nothing answering. "
-                   "Check SPI wiring (SCK/MO/MI) and CE=A0 / CSN=A1.");
-  }
-  return radioReady;
+  radioReady = probeRadio(radio, "RADIO1");
+  radioReady2 = probeRadio(radio2, "RADIO2");
+
+  if (!radioReady && !radioReady2)
+    Serial.println("[RADIO] No radios up. Verify V+ on 3V (never 5V), "
+                   "R1 CE=25/CSN=26, R2 CE=27/CSN=33.");
+
+  return radioReady || radioReady2;
 }
 
 void setup()
@@ -323,68 +339,97 @@ void setup()
 }
 
 // --- JAMMER CONTROL ---
-// Reconfigure the single nRF24 for constant-carrier output and start emitting.
-// The carrier is later swept across channels by jamSweep(). Caller is
-// responsible for having stopped the BLE scan first (same 2.4GHz band).
+// Put one radio into constant-carrier mode on the given channel.
+static void configJamRadio(RF24 &r, int ch)
+{
+  r.setAutoAck(false);
+  r.stopListening();
+  r.setRetries(0, 0);
+  r.setPALevel(RF24_PA_MAX, true);
+  r.setDataRate(RF24_2MBPS);
+  r.setCRCLength(RF24_CRC_DISABLED);
+  r.startConstCarrier(RF24_PA_MAX, ch);
+}
+
+// Start emitting on every radio that's up. The carriers are later swept across
+// channels by jamSweep(). Caller must stop the BLE scan first (same 2.4GHz band).
 void startJamming()
 {
   // radioReady latches at boot; a brownout there would lock jamming out for the
   // whole session. Retry init on arm so a recovered/late radio can still come up.
-  if (!radioReady)
+  if (!radioReady && !radioReady2)
   {
-    Serial.println("[SYSTEM] Radio not ready — retrying init before arming...");
+    Serial.println("[SYSTEM] No radio ready — retrying init before arming...");
     if (!initRadio())
     {
-      Serial.println("[WARN] Radio still not responding — cannot jam.");
+      Serial.println("[WARN] No radio responding — cannot jam.");
       return;
     }
   }
-  radio.setAutoAck(false);
-  radio.stopListening();
-  radio.setRetries(0, 0);
-  radio.setPALevel(RF24_PA_MAX, true);
-  radio.setDataRate(RF24_2MBPS);
-  radio.setCRCLength(RF24_CRC_DISABLED);
-  radio.startConstCarrier(RF24_PA_MAX, jamCh);
+
+  if (radioReady)
+    configJamRadio(radio, jamCh);
+  if (radioReady2)
+    configJamRadio(radio2, jamCh2);
+
   isJamming = true;
-  Serial.println("\n[SYSTEM] Jammer ARMED — constant-carrier sweep active.");
+  Serial.printf("\n[SYSTEM] Jammer ARMED — %d radio(s), mode %s.\n",
+                (radioReady ? 1 : 0) + (radioReady2 ? 1 : 0), sweepModeName(sweepMode));
 }
 
 void stopJamming()
 {
   if (radioReady)
-  {
     radio.stopConstCarrier();
-  }
+  if (radioReady2)
+    radio2.stopConstCarrier();
   isJamming = false;
   Serial.println("\n[SYSTEM] Jammer DISARMED.");
 }
 
-// Move the active carrier one step. startConstCarrier() is left running;
-// setChannel() simply retunes it (same technique as blue-noise).
+// Move the active carriers one step. startConstCarrier() is left running;
+// setChannel() simply retunes each (same technique as blue-noise).
 void jamSweep()
 {
   if (sweepMode == SWEEP_BLE_ADV)
   {
-    // Cycle only the 3 BLE advertising channels -> ~33% dwell on each.
-    bleAdvIndex = (bleAdvIndex + 1) % (sizeof(bleAdvChannels) / sizeof(bleAdvChannels[0]));
+    // Cycle the 3 BLE advertising channels; the two radios sit on adjacent
+    // channels so 2 of the 3 are always covered simultaneously.
+    const uint8_t n = sizeof(bleAdvChannels) / sizeof(bleAdvChannels[0]);
+    bleAdvIndex = (bleAdvIndex + 1) % n;
     jamCh = bleAdvChannels[bleAdvIndex];
-    radio.setChannel(jamCh);
+    jamCh2 = bleAdvChannels[(bleAdvIndex + 1) % n];
+    if (radioReady)
+      radio.setChannel(jamCh);
+    if (radioReady2)
+      radio2.setChannel(jamCh2);
     return;
   }
 
-  // SWEEP_FULL: bounce the carrier across the whole band, channels 2..79.
+  // SWEEP_FULL: two carriers roam the band at different rates (steps of 2 and 4)
+  // so the band is covered faster and more evenly than a single carrier could.
   if (jamFlag == 0)
     jamCh += 2;
   else
     jamCh -= 2;
-
   if ((jamCh > 79) && (jamFlag == 0))
     jamFlag = 1;
   else if ((jamCh < 2) && (jamFlag == 1))
     jamFlag = 0;
 
-  radio.setChannel(jamCh);
+  if (jamFlag2 == 0)
+    jamCh2 += 4;
+  else
+    jamCh2 -= 4;
+  if ((jamCh2 > 79) && (jamFlag2 == 0))
+    jamFlag2 = 1;
+  else if ((jamCh2 < 2) && (jamFlag2 == 1))
+    jamFlag2 = 0;
+
+  if (radioReady)
+    radio.setChannel(jamCh);
+  if (radioReady2)
+    radio2.setChannel(jamCh2);
 }
 
 // --- BUTTON HANDLING FUNCTION ---
@@ -526,11 +571,18 @@ void showJamming()
 
   display.setCursor(0, 44);
   display.print("Mode: ");
-  display.println(sweepModeName(sweepMode));
+  display.print(sweepModeName(sweepMode));
+  display.print(" x");
+  display.println((radioReady ? 1 : 0) + (radioReady2 ? 1 : 0));
 
   display.setCursor(0, 55);
-  display.print("Carrier ch=");
-  display.println(jamCh);
+  display.print("ch ");
+  display.print(jamCh);
+  if (radioReady2)
+  {
+    display.print("/");
+    display.print(jamCh2);
+  }
   display.display();
 }
 
