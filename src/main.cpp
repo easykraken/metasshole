@@ -1,29 +1,34 @@
 #include <Arduino.h>
-#include "RF24.h"
 #include <BLEDevice.h>
 #include <BLEUtils.h>
 #include <BLEScan.h>
 #include <BLEAdvertisedDevice.h>
-#include <SPI.h>
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SH110X.h>
+#include <Adafruit_DRV2605.h>
 
 // --- CONFIGURATION ---
 String targetMAC = "F7:CC:E1:EB:05:A8";
 String targetName = "rhythm";
 
 // --- SETTINGS ---
-bool discoveryMode = false; // Initialized as requested by user review
-int scanTime = 1;
-bool targetOnScreen = false;
+bool discoveryMode = true; // Print every device seen to Serial
+int scanTime = 1;          // BLE scan duration in seconds
+bool scanningEnabled = true;
 BLEScan *pBLEScan;
-bool scanningEnabled = false; // Start disabled, as per user request
 volatile bool scanInProgress = false; // True while an async BLE scan is running
 volatile bool scanFinished = false;   // Set by the scan-complete callback
 
 // --- OLED SETUP ---
 Adafruit_SH1107 display = Adafruit_SH1107(64, 128, &Wire);
+
+// --- HAPTIC SETUP ---
+Adafruit_DRV2605 drv;
+const uint8_t HAPTIC_EFFECT = 47;          // Built-in ERM effect: Buzz 1 - 100%
+const unsigned long HAPTIC_COOLDOWN_MS = 1500;
+unsigned long lastHapticTime = 0;
+bool hapticReady = false;
 
 // --- GLOBAL STATE TRACKING ---
 String currentTargetMac = "";
@@ -35,58 +40,24 @@ bool targetDetectedInThisScan = false; // Reset every loop
 String lastDrawnMac = "";
 int lastDrawnRssi = -127;
 
-// --- BUTTONS CONFIG ---
-const int CE_PIN = 25;  // A1  (radio 1 CE)
-const int CSN_PIN = 26; // A0  (radio 1 CSN)
-const int CE2_PIN = 27;  // D27 (radio 2 CE)
-const int CSN2_PIN = 33; // D33 (radio 2 CSN)
-int COUNT = 0;
-
+// --- HUZZAH32 WIRING NOTE ---
+// This scanner-only build is meant to run on an Adafruit HUZZAH32 with just
+// an I2C SH1107 OLED and a DRV2605L haptic driver. No nRF24 modules are required.
+//
+// OLED SH1107 I2C: SDA = GPIO23, SCL = GPIO22
+// DRV2605L Haptic  I2C: SDA = GPIO23, SCL = GPIO22 (shared with OLED)
+//
+// The original HUZZAH32 has no onboard pushbuttons. If you want pause/resume
+// control, wire an external momentary button from GPIO15 to GND.
+//
+// --- BUTTON CONFIG ---
 #define BUTTON_A 15
-#define BUTTON_B 32
-#define BUTTON_C 14
-
 const int BUTTON_A_PIN = BUTTON_A;
-const int BUTTON_B_PIN = BUTTON_B;
-const int BUTTON_C_PIN = BUTTON_C;
 
-// --- BUTTON STATE VARIABLES ---
+// --- BUTTON STATE ---
+bool buttonAPressed = false;
 unsigned long lastDebounceTimeA = 0;
-unsigned long lastDebounceTimeB = 0;
-unsigned long lastDebounceTimeC = 0;
 const long debounceDelay = 50;
-
-// Both radios share the default SPI bus (SCK/MO/MI); each has its own CE/CSN.
-RF24 radio(CE_PIN, CSN_PIN);
-RF24 radio2(CE2_PIN, CSN2_PIN);
-bool radioReady = false;  // True only if radio.begin() succeeded
-bool radioReady2 = false; // True only if radio2.begin() succeeded
-
-// --- JAMMER STATE ---
-bool isJamming = false;    // True while constant-carrier noise is active
-unsigned int jamFlag = 0;  // Radio 1 sweep direction (0 = climbing, 1 = descending)
-unsigned int jamFlag2 = 0; // Radio 2 sweep direction
-int jamCh = 45;            // Radio 1 current carrier channel
-int jamCh2 = 20;           // Radio 2 current carrier channel (offset from radio 1)
-
-// Sweep coverage strategy. FULL walks the whole 2.4GHz band (wide, low dwell);
-// BLE_ADV parks only on the 3 BLE advertising channels (narrow, high dwell).
-enum SweepMode
-{
-  SWEEP_FULL = 0,
-  SWEEP_BLE_ADV = 1,
-  SWEEP_MODE_COUNT = 2
-};
-int sweepMode = SWEEP_FULL;
-
-// BLE advertising channels 37/38/39 = 2402/2426/2480 MHz -> nRF24 ch 2/26/80.
-const uint8_t bleAdvChannels[] = {2, 26, 80};
-uint8_t bleAdvIndex = 0;
-
-const char *sweepModeName(int mode)
-{
-  return (mode == SWEEP_BLE_ADV) ? "BLE-ADV" : "FULL";
-}
 
 // --- OLED FUNCTION ---
 void updateOLEDTarget(String name, String mac, int rssi, bool fullRefresh)
@@ -152,6 +123,21 @@ void updateOLEDTarget(String name, String mac, int rssi, bool fullRefresh)
   display.display();
 }
 
+void triggerHaptic()
+{
+  if (!hapticReady) return;
+
+  unsigned long now = millis();
+  if (now - lastHapticTime >= HAPTIC_COOLDOWN_MS)
+  {
+    lastHapticTime = now;
+    drv.setWaveform(0, HAPTIC_EFFECT);
+    drv.setWaveform(1, 0); // End-of-waveform marker
+    drv.go();
+    Serial.println("[HAPTIC] Target detected - buzzing");
+  }
+}
+
 void showScanning(bool active)
 {
   // The loop now runs fast (non-blocking scan), so avoid redrawing this
@@ -172,23 +158,19 @@ void showScanning(bool active)
   display.setTextColor(SH110X_WHITE);
   display.setCursor(0, 0);
 
-  // Determine status text and color based on state (simplified blinking)
   const char *statusText = active ? "SCANNING" : "PAUSED";
-  const bool isBlinking = !active; // Only blink when PAUSED for better visual feedback? Or always? Let's keep it simple.
 
   display.print("STATUS: ");
   display.println(statusText);
 
-  if (strcmp(statusText, "SCANNING") == 0)
+  display.println("----------------");
+  display.setCursor(0, 20);
+  if (active)
   {
-    display.println("----------------");
-    display.setCursor(0, 20);
     display.println("Hunting Target...");
   }
-  else if (strcmp(statusText, "PAUSED") == 0)
+  else
   {
-    display.println("----------------");
-    display.setCursor(0, 20);
     display.println("Waiting for Input...");
   }
 
@@ -197,7 +179,6 @@ void showScanning(bool active)
 
 // ————————————————————————————————————o————————————————————————————————————o targetMAC -->
 // ————————————————————————————————————o Searched based on targetMAC —>
-// (Callbacks remain unchanged)
 class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
 {
   void onResult(BLEAdvertisedDevice advertisedDevice)
@@ -235,42 +216,6 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
   }
 };
 
-// Report a single radio's init verdict and return whether it's usable.
-static bool probeRadio(RF24 &r, const char *tag)
-{
-  bool begun = r.begin();
-  bool ready = begun && r.isChipConnected();
-  if (ready)
-    Serial.printf("[%s] OK — responding on SPI.\n", tag);
-  else if (begun)
-    Serial.printf("[%s] begin() ok but not connected — flaky bus (POWER: add "
-                  "10-100uF cap across V+/GND) or loose SPI wire.\n", tag);
-  else
-    Serial.printf("[%s] begin() FAILED — nothing answering. Check SCK/MO/MI "
-                  "(shared) and this radio's CE/CSN.\n", tag);
-  return ready;
-}
-
-// Initialize (or re-initialize) both nRF24s on the shared SPI bus.
-// Deselects BOTH chip-selects first: a floating CSN on the shared bus corrupts
-// the other radio's transactions, so both must be driven HIGH before probing.
-bool initRadio()
-{
-  pinMode(CSN_PIN, OUTPUT);  digitalWrite(CSN_PIN, HIGH);
-  pinMode(CSN2_PIN, OUTPUT); digitalWrite(CSN2_PIN, HIGH);
-  pinMode(CE_PIN, OUTPUT);   digitalWrite(CE_PIN, LOW);
-  pinMode(CE2_PIN, OUTPUT);  digitalWrite(CE2_PIN, LOW);
-
-  radioReady = probeRadio(radio, "RADIO1");
-  radioReady2 = probeRadio(radio2, "RADIO2");
-
-  if (!radioReady && !radioReady2)
-    Serial.println("[RADIO] No radios up. Verify V+ on 3V (never 5V), "
-                   "R1 CE=25/CSN=26, R2 CE=27/CSN=33.");
-
-  return radioReady || radioReady2;
-}
-
 void setup()
 {
   // Initialize Serial communication
@@ -278,9 +223,12 @@ void setup()
   delay(1000);
 
   Serial.println("==========================================");
-  Serial.println("nRF24L01+ Test Sketch Initialized.");
+  Serial.println("BLE Target Scanner Initialized.");
 
   // --- OLED SETUP ---
+  // HUZZAH32 default I2C is SDA=GPIO23, SCL=GPIO22. Set explicitly so the
+  // display uses the correct pins regardless of board-default assumptions.
+  Wire.setPins(23, 22);
   if (!display.begin(0x3C, true))
   {
     Serial.println("ERROR: OLED failed! Check wiring/address.");
@@ -290,7 +238,6 @@ void setup()
     Serial.println("SUCCESS: OLED initialized.");
   }
 
-  // setRotation(2) for 180 degrees
   display.setRotation(1);
 
   display.clearDisplay();
@@ -305,30 +252,22 @@ void setup()
 
   // --- Button Setup ---
   pinMode(BUTTON_A_PIN, INPUT_PULLUP);
-  pinMode(BUTTON_B_PIN, INPUT_PULLUP);
-  pinMode(BUTTON_C_PIN, INPUT_PULLUP);
-  
-  // Test if buttons are working
-  Serial.println("Testing button inputs...");
-  delay(2000); // Give time to press buttons
-  
-  // Print initial button states
-  int testA = digitalRead(BUTTON_A_PIN);
-  int testB = digitalRead(BUTTON_B_PIN);
-  int testC = digitalRead(BUTTON_C_PIN);
-  Serial.print("Initial button states - A:");
-  Serial.print(testA);
-  Serial.print(", B:");
-  Serial.print(testB);
-  Serial.print(", C:");
-  Serial.println(testC);
 
-  isJamming = false; // Start with jammer disarmed
+  // --- HAPTIC SETUP ---
+  // DRV2605L shares the same I2C bus as the OLED (SDA=GPIO23, SCL=GPIO22).
+  if (!drv.begin(&Wire))
+  {
+    Serial.println("ERROR: DRV2605 haptic driver not found! Check I2C wiring.");
+  }
+  else
+  {
+    drv.selectLibrary(1);          // Library 1 is for ERM (pancake vibration) motors
+    drv.setMode(DRV2605_MODE_INTTRIG);
+    hapticReady = true;
+    Serial.println("SUCCESS: DRV2605 haptic driver initialized.");
+  }
 
-  // --- NRF24L01+ Setup --
-  initRadio(); // Sets radioReady and prints a diagnostic verdict
-
-  // BLE Scan Initialization
+  // --- BLE Scan Initialization ---
   BLEDevice::init("");
   pBLEScan = BLEDevice::getScan();
   pBLEScan->setAdvertisedDeviceCallbacks(new MyAdvertisedDeviceCallbacks());
@@ -338,202 +277,26 @@ void setup()
   Serial.println("BLE Scan Initialized.");
 }
 
-// --- JAMMER CONTROL ---
-// Put one radio into constant-carrier mode on the given channel.
-static void configJamRadio(RF24 &r, int ch)
-{
-  r.setAutoAck(false);
-  r.stopListening();
-  r.setRetries(0, 0);
-  r.setPALevel(RF24_PA_MAX, true);
-  r.setDataRate(RF24_2MBPS);
-  r.setCRCLength(RF24_CRC_DISABLED);
-  r.startConstCarrier(RF24_PA_MAX, ch);
-}
-
-// Start emitting on every radio that's up. The carriers are later swept across
-// channels by jamSweep(). Caller must stop the BLE scan first (same 2.4GHz band).
-void startJamming()
-{
-  // radioReady latches at boot; a brownout there would lock jamming out for the
-  // whole session. Retry init on arm so a recovered/late radio can still come up.
-  if (!radioReady && !radioReady2)
-  {
-    Serial.println("[SYSTEM] No radio ready — retrying init before arming...");
-    if (!initRadio())
-    {
-      Serial.println("[WARN] No radio responding — cannot jam.");
-      return;
-    }
-  }
-
-  if (radioReady)
-    configJamRadio(radio, jamCh);
-  if (radioReady2)
-    configJamRadio(radio2, jamCh2);
-
-  isJamming = true;
-  Serial.printf("\n[SYSTEM] Jammer ARMED — %d radio(s), mode %s.\n",
-                (radioReady ? 1 : 0) + (radioReady2 ? 1 : 0), sweepModeName(sweepMode));
-}
-
-void stopJamming()
-{
-  if (radioReady)
-    radio.stopConstCarrier();
-  if (radioReady2)
-    radio2.stopConstCarrier();
-  isJamming = false;
-  Serial.println("\n[SYSTEM] Jammer DISARMED.");
-}
-
-// Move the active carriers one step. startConstCarrier() is left running;
-// setChannel() simply retunes each (same technique as blue-noise).
-void jamSweep()
-{
-  if (sweepMode == SWEEP_BLE_ADV)
-  {
-    // Cycle the 3 BLE advertising channels; the two radios sit on adjacent
-    // channels so 2 of the 3 are always covered simultaneously.
-    const uint8_t n = sizeof(bleAdvChannels) / sizeof(bleAdvChannels[0]);
-    bleAdvIndex = (bleAdvIndex + 1) % n;
-    jamCh = bleAdvChannels[bleAdvIndex];
-    jamCh2 = bleAdvChannels[(bleAdvIndex + 1) % n];
-    if (radioReady)
-      radio.setChannel(jamCh);
-    if (radioReady2)
-      radio2.setChannel(jamCh2);
-    return;
-  }
-
-  // SWEEP_FULL: two carriers roam the band at different rates (steps of 2 and 4)
-  // so the band is covered faster and more evenly than a single carrier could.
-  if (jamFlag == 0)
-    jamCh += 2;
-  else
-    jamCh -= 2;
-  if ((jamCh > 79) && (jamFlag == 0))
-    jamFlag = 1;
-  else if ((jamCh < 2) && (jamFlag == 1))
-    jamFlag = 0;
-
-  if (jamFlag2 == 0)
-    jamCh2 += 4;
-  else
-    jamCh2 -= 4;
-  if ((jamCh2 > 79) && (jamFlag2 == 0))
-    jamFlag2 = 1;
-  else if ((jamCh2 < 2) && (jamFlag2 == 1))
-    jamFlag2 = 0;
-
-  if (radioReady)
-    radio.setChannel(jamCh);
-  if (radioReady2)
-    radio2.setChannel(jamCh2);
-}
-
-// --- BUTTON HANDLING FUNCTION ---
+// --- BUTTON HANDLING ---
 void handleButtons()
 {
-  static bool buttonAPressed = false;
-  static bool buttonBPressed = false;
-  static bool buttonCPressed = false;
-
   int currentButtonA = digitalRead(BUTTON_A_PIN);
-  int currentButtonB = digitalRead(BUTTON_B_PIN);
-  int currentButtonC = digitalRead(BUTTON_C_PIN);
 
   // Button A: Toggle scanning (active low)
   if (currentButtonA == LOW)
   {
-    if (!buttonAPressed)
+    if (!buttonAPressed && (millis() - lastDebounceTimeA) > debounceDelay)
     {
       buttonAPressed = true;
-      delay(50); // Debounce delay
-      if (digitalRead(BUTTON_A_PIN) == LOW)
-      {
-        if (isJamming)
-        {
-          // While jamming, A cycles the sweep coverage strategy.
-          sweepMode = (sweepMode + 1) % SWEEP_MODE_COUNT;
-          Serial.printf("\n[SYSTEM] Sweep mode: %s\n", sweepModeName(sweepMode));
-        }
-        else
-        {
-          scanningEnabled = !scanningEnabled;
-          Serial.printf("\n[SYSTEM] BLE Scanning %s\n", scanningEnabled ? "Resumed" : "Paused");
-          lastDrawnMac = ""; // Clear display data on state change
-        }
-      }
+      lastDebounceTimeA = millis();
+      scanningEnabled = !scanningEnabled;
+      Serial.printf("\n[SYSTEM] BLE Scanning %s\n", scanningEnabled ? "Resumed" : "Paused");
+      lastDrawnMac = ""; // Clear display data on state change
     }
   }
   else
   {
     buttonAPressed = false;
-  }
-
-  // Button B: Arm jammer (force-arm allowed) (active low)
-  if (currentButtonB == LOW)
-  {
-    if (!buttonBPressed)
-    {
-      buttonBPressed = true;
-      delay(50); // Debounce delay
-      if (digitalRead(BUTTON_B_PIN) == LOW)
-      {
-        if (!isJamming)
-        {
-          if (!targetDetectedInThisScan)
-          {
-            Serial.println("\n[SYSTEM] Force-arming jammer (no target currently on screen).");
-          }
-          // Stop BLE first — scanning and jamming can't share the 2.4GHz band.
-          scanningEnabled = false;
-          if (scanInProgress)
-          {
-            pBLEScan->stop();
-            scanInProgress = false;
-          }
-          pBLEScan->clearResults();
-          startJamming();
-        }
-        else
-        {
-          Serial.println("\n[SYSTEM] Button B pressed (jammer already armed)");
-        }
-      }
-    }
-  }
-  else
-  {
-    buttonBPressed = false;
-  }
-
-  // Button C: Disarm jammer and resume hunting (active low)
-  if (currentButtonC == LOW)
-  {
-    if (!buttonCPressed)
-    {
-      buttonCPressed = true;
-      delay(50); // Debounce delay
-      if (digitalRead(BUTTON_C_PIN) == LOW)
-      {
-        if (isJamming)
-        {
-          stopJamming();
-          scanningEnabled = true; // resume hunting
-          lastDrawnMac = "";      // force a fresh OLED redraw
-        }
-        else
-        {
-          Serial.println("\n[SYSTEM] Button C pressed (jammer already disarmed)");
-        }
-      }
-    }
-  }
-  else
-  {
-    buttonCPressed = false;
   }
 }
 
@@ -544,63 +307,10 @@ void scanCompleteCB(BLEScanResults results)
   scanFinished = true;
 }
 
-// Static "JAMMING" screen showing the last-known target. Throttled so the
-// fast sweep loop doesn't hammer the I2C bus every iteration.
-void showJamming()
-{
-  static unsigned long lastDraw = 0;
-  unsigned long currentTime = millis();
-  if (currentTime - lastDraw < 200)
-  {
-    return;
-  }
-  lastDraw = currentTime;
-
-  display.clearDisplay();
-  display.setTextColor(SH110X_WHITE);
-  display.setTextSize(2);
-  display.setCursor(0, 0);
-  display.println("JAMMING");
-
-  display.setTextSize(1);
-  display.setCursor(0, 22);
-  display.print("Target: ");
-  display.println(currentTargetName == "" ? "(none)" : currentTargetName);
-  display.setCursor(0, 33);
-  display.println(currentTargetMac == "" ? "--" : currentTargetMac);
-
-  display.setCursor(0, 44);
-  display.print("Mode: ");
-  display.print(sweepModeName(sweepMode));
-  display.print(" x");
-  display.println((radioReady ? 1 : 0) + (radioReady2 ? 1 : 0));
-
-  display.setCursor(0, 55);
-  display.print("ch ");
-  display.print(jamCh);
-  if (radioReady2)
-  {
-    display.print("/");
-    display.print(jamCh2);
-  }
-  display.display();
-}
-
 void loop()
 {
   // --- Button Input Handling (NON-BLOCKING) ---
   handleButtons();
-
-  // --- Jamming Mode ---
-  // While armed, BLE is off and the radio emits a swept constant carrier.
-  // Everything below is skipped so we don't touch the BLE stack.
-  if (isJamming)
-  {
-    jamSweep();
-    showJamming();
-    delay(2); // let the nRF24 SPI register update settle between hops
-    return;
-  }
 
   // --- BLE Scan Logic (NON-BLOCKING) ---
   if (scanningEnabled)
@@ -630,6 +340,8 @@ void loop()
     // Update the display from the latest detection state (set by the callback).
     if (targetDetectedInThisScan)
     {
+      triggerHaptic();
+
       if (currentTargetMac != lastDrawnMac)
       {
         updateOLEDTarget(currentTargetName, currentTargetMac, currentTargetRssi, true);
