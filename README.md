@@ -132,3 +132,9 @@ The haptic motor buzzes according to the active profile, and details are printed
 - Original Blue Noise project: [Delivers/bluenoise](https://github.com/Delivers/bluenoise)
 - Haptic driver: [Adafruit DRV2605 Library](https://github.com/adafruit/Adafruit_DRV2605_Library)
 - OLED driver: [Adafruit SH110X Library](https://github.com/adafruit/Adafruit_SH110X)
+
+## License
+
+This project is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full text.
+
+The archived jammer source files in `archive/` are derived from [Delivers/bluenoise](https://github.com/Delivers/bluenoise), also licensed under Apache-2.0.
