@@ -8,7 +8,7 @@ A compact ESP32-based alert device that scans for a specific Bluetooth Low Energ
 
 ![metassholeVsFlipperZero](./media/metassholeVsFlipperZero.jpg)
 
-### 📺 &nbsp; <a href="https://odysee.com/@geist:1/metasshole:8?r=6QP98mJn7AroqoNKaZkmRdnaLyjfgb9f" style="text-decoration:underline;">Video on Odysee</a> &nbsp; 📺
+### 📺 &nbsp; <a href="https://odysee.com/@geist:1/metasshole:8" style="text-decoration:underline;">Video on Odysee</a> &nbsp; 📺
 
 ## What It Does
 
