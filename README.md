@@ -1,8 +1,8 @@
 # Metasshole
 
-### Meta === assholes
+### Meta === asshole
 
-_So you wanna know when a Metasshole wearing Meta AI glasses is nearby ..._
+_So you wanna know when a metasshole wearing Meta AI glasses is nearby ..._
 
 A compact ESP32-based alert device that scans for a specific Bluetooth Low Energy (BLE) target and notifies you with an OLED display and haptic feedback.
 
