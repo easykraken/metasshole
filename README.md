@@ -1,11 +1,17 @@
-# Metassholes
-### BLE Target Scanner
+# Metasshole
+
+### Meta === assholes
+
+_So you wanna know when a Metasshole wearing Meta AI glasses is nearby ..._
 
 A compact ESP32-based alert device that scans for a specific Bluetooth Low Energy (BLE) target and notifies you with an OLED display and haptic feedback.
 
 ![metassholeVsFlipperZero](./media/metassholeVsFlipperZero.jpg)
 
-#### [Video on Odysee](https://odysee.com/@geist:1/metasshole:8)
+<div style="display: flex; justify-content: center; align-items: center; font-size: 24px; font-weight: bold;">📺 &nbsp;
+    <a href="https://odysee.com/@geist:1/metasshole:8" style="text-decoration:underline;">Video on Odysee</a>
+    &nbsp; 📺
+</div>
 
 ## What It Does
 
@@ -14,6 +20,11 @@ A compact ESP32-based alert device that scans for a specific Bluetooth Low Energ
 - Triggers haptic feedback when the target is detected.
 - Supports an optional button to pause/resume scanning.
 
+> [!WARNING]
+> This firmware is a passive BLE scanner and alert device only. It does not transmit or jam signals.
+> The original project was inspired by wireless jamming hardware, which is illegal in many jurisdictions.
+> 
+> Old jammer source files remain in the `archive/` directory for reference but are **not compiled** into the active build.
 ---
 
 ## Hardware
@@ -25,11 +36,11 @@ A compact ESP32-based alert device that scans for a specific Bluetooth Low Energ
 
 ### Wiring
 
-| Device | SDA | SCL | Notes |
-|--------|-----|-----|-------|
-| OLED SH1107 | GPIO23 | GPIO22 | I2C |
-| DRV2605L | GPIO23 | GPIO22 | shared I2C bus |
-| Button A | — | GPIO15 | momentary to GND |
+| Device      | SDA    | SCL    | Notes            |
+| ----------- | ------ | ------ | ---------------- |
+| OLED SH1107 | GPIO23 | GPIO22 | I2C              |
+| DRV2605L    | GPIO23 | GPIO22 | shared I2C bus   |
+| Button A    | —      | GPIO15 | momentary to GND |
 
 ---
 
@@ -54,13 +65,13 @@ bool discoveryMode = true;
 
 The scanner supports multiple haptic alert profiles via `HAPTIC_PROFILE`:
 
-| Profile | Behavior |
-|---------|----------|
-| `0` | Original single Buzz 1 (effect 47), 1500 ms cooldown |
-| `1` | Stronger single Buzz 4 (effect 50), 1500 ms cooldown |
-| `2` | Triple burst of effect 50, 1500 ms cooldown |
-| `3` | Triple burst of effect 50, cooldown shortens as target gets closer |
-| `4` | RTP mode: fixed intensity, simple on/off intervals while target is present |
+| Profile | Behavior                                                                   |
+| ------- | -------------------------------------------------------------------------- |
+| `0`     | Original single Buzz 1 (effect 47), 1500 ms cooldown                       |
+| `1`     | Stronger single Buzz 4 (effect 50), 1500 ms cooldown                       |
+| `2`     | Triple burst of effect 50, 1500 ms cooldown                                |
+| `3`     | Triple burst of effect 50, cooldown shortens as target gets closer         |
+| `4`     | RTP mode: fixed intensity, simple on/off intervals while target is present |
 
 Set the active profile:
 
