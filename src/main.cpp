@@ -240,16 +240,20 @@ void showScanning(bool active)
   display.setTextColor(SH110X_WHITE);
   display.setCursor(0, 0);
 
-  const char *statusText = active ? "SCANNING" : "PAUSED";
+  const char *statusText = active ? "HUNTING" : "PAUSED";
 
   display.print("STATUS: ");
   display.println(statusText);
 
-  display.println("----------------");
-  display.setCursor(0, 20);
+  // display.println("----------------");
+  display.setCursor(0, 18);
   if (active)
   {
-    display.println("Hunting Target...");
+    display.println("Be vewy, vewy quiet.");
+    display.println("");
+    display.println("I'm hunting");
+    display.println("");
+    display.println("Metassholes");
   }
   else
   {
