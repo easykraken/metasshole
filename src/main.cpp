@@ -24,7 +24,7 @@
 
 // --- CONFIGURATION ---
 String targetMAC = "F7:CC:E1:EB:05:A8";
-String targetName = "rhythm";
+String targetName = "Qwer";
 
 // --- SETTINGS ---
 bool discoveryMode = true; // Print every device seen to Serial
@@ -242,11 +242,11 @@ void showScanning(bool active)
 
   const char *statusText = active ? "HUNTING" : "PAUSED";
 
-  display.print("STATUS: ");
-  display.println(statusText);
+  // display.print("STATUS: ");
+  // display.println(statusText);
 
   // display.println("----------------");
-  display.setCursor(0, 18);
+  display.setCursor(0, 8);
   if (active)
   {
     display.println("Be vewy, vewy quiet.");
@@ -437,13 +437,13 @@ void loop()
 
       if (currentTargetMac != lastDrawnMac)
       {
-        updateOLEDTarget(currentTargetName, currentTargetMac, currentTargetRssi, true);
+        updateOLEDTarget("Metasshole", currentTargetMac, currentTargetRssi, true);
         lastDrawnMac = currentTargetMac;
         lastDrawnRssi = currentTargetRssi;
       }
       else if (abs(currentTargetRssi - lastDrawnRssi) >= 2)
       {
-        updateOLEDTarget(currentTargetName, currentTargetMac, currentTargetRssi, false);
+        updateOLEDTarget("Metasshole", currentTargetMac, currentTargetRssi, false);
         lastDrawnRssi = currentTargetRssi;
       }
     }
