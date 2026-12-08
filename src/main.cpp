@@ -24,7 +24,7 @@
 
 // --- CONFIGURATION ---
 String targetMAC = "F7:CC:E1:EB:05:A8";
-String targetName = "Qwer";
+String targetName = "Qqqq";
 
 // --- SETTINGS ---
 bool discoveryMode = true; // Print every device seen to Serial
@@ -36,6 +36,7 @@ volatile bool scanFinished = false;   // Set by the scan-complete callback
 
 // --- OLED SETUP ---
 Adafruit_SH1107 display = Adafruit_SH1107(64, 128, &Wire);
+bool displayEnabled = false;
 
 // --- HAPTIC SETUP ---
 Adafruit_DRV2605 drv;
@@ -85,7 +86,7 @@ int lastDrawnRssi = -127;
 // OLED SH1107 I2C: SDA = GPIO23, SCL = GPIO22
 // DRV2605L Haptic  I2C: SDA = GPIO23, SCL = GPIO22 (shared with OLED)
 //
-// The original HUZZAH32 has no onboard pushbuttons. If you want pause/resume
+// The original HUZZAH32 has no onboard pushbuttons. For display on/off
 // control, wire an external momentary button from GPIO15 to GND.
 //
 // --- BUTTON CONFIG ---
@@ -100,6 +101,8 @@ const long debounceDelay = 50;
 // --- OLED FUNCTION ---
 void updateOLEDTarget(String name, String mac, int rssi, bool fullRefresh)
 {
+  if (!displayEnabled) return;
+
   // 1. Handle the "Full Refresh" (When a new device is found or we just started)
   if (fullRefresh)
   {
@@ -222,6 +225,8 @@ void triggerHaptic()
 
 void showScanning(bool active)
 {
+  if (!displayEnabled) return;
+
   // The loop now runs fast (non-blocking scan), so avoid redrawing this
   // static screen every iteration: only redraw when the state changes or
   // at most a few times per second.
@@ -325,16 +330,9 @@ void setup()
   }
 
   display.setRotation(1);
-
-  display.clearDisplay();
-  display.setTextSize(1);
-  display.setTextColor(SH110X_WHITE);
-  display.setCursor(0, 20);
-  display.println("Scanner Booting...");
-  display.display();
-  delay(1500);
   display.clearDisplay();
   display.display();
+  display.oled_command(SH110X_DISPLAYOFF);
 
   // --- Button Setup ---
   pinMode(BUTTON_A_PIN, INPUT_PULLUP);
@@ -375,15 +373,16 @@ void handleButtons()
 {
   int currentButtonA = digitalRead(BUTTON_A_PIN);
 
-  // Button A: Toggle scanning (active low)
+  // Button A: Toggle display (active low)
   if (currentButtonA == LOW)
   {
     if (!buttonAPressed && (millis() - lastDebounceTimeA) > debounceDelay)
     {
       buttonAPressed = true;
       lastDebounceTimeA = millis();
-      scanningEnabled = !scanningEnabled;
-      Serial.printf("\n[SYSTEM] BLE Scanning %s\n", scanningEnabled ? "Resumed" : "Paused");
+      displayEnabled = !displayEnabled;
+      display.oled_command(displayEnabled ? SH110X_DISPLAYON : SH110X_DISPLAYOFF);
+      Serial.printf("\n[SYSTEM] Display %s\n", displayEnabled ? "On" : "Off");
       lastDrawnMac = ""; // Clear display data on state change
     }
   }
@@ -435,16 +434,19 @@ void loop()
     {
       triggerHaptic();
 
-      if (currentTargetMac != lastDrawnMac)
+      if (displayEnabled)
       {
-        updateOLEDTarget("Metasshole", currentTargetMac, currentTargetRssi, true);
-        lastDrawnMac = currentTargetMac;
-        lastDrawnRssi = currentTargetRssi;
-      }
-      else if (abs(currentTargetRssi - lastDrawnRssi) >= 2)
-      {
-        updateOLEDTarget("Metasshole", currentTargetMac, currentTargetRssi, false);
-        lastDrawnRssi = currentTargetRssi;
+        if (currentTargetMac != lastDrawnMac)
+        {
+          updateOLEDTarget("Metasshole", currentTargetMac, currentTargetRssi, true);
+          lastDrawnMac = currentTargetMac;
+          lastDrawnRssi = currentTargetRssi;
+        }
+        else if (abs(currentTargetRssi - lastDrawnRssi) >= 2)
+        {
+          updateOLEDTarget("Metasshole", currentTargetMac, currentTargetRssi, false);
+          lastDrawnRssi = currentTargetRssi;
+        }
       }
     }
     else
