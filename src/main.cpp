@@ -73,7 +73,8 @@ bool hapticReady = false;
 String currentTargetMac = "";
 String currentTargetName = "";
 int currentTargetRssi = -127;
-bool targetDetectedInThisScan = false; // Reset every loop
+bool targetDetectedInThisScan = false; // Reset when a new scan starts
+bool targetActive = false;
 
 // Variables to track what was LAST drawn to prevent flicker
 String lastDrawnMac = "";
@@ -426,27 +427,44 @@ void loop()
     {
       scanFinished = false;
       scanInProgress = false;
+      if (!targetDetectedInThisScan)
+      {
+        targetActive = false;
+      }
       pBLEScan->clearResults();
     }
 
-    // Update the display from the latest detection state (set by the callback).
     if (targetDetectedInThisScan)
     {
-      triggerHaptic();
+      targetActive = true;
+    }
 
-      if (displayEnabled)
+    // Keep the target screen visible between scans until a full scan finds no target.
+    if (targetActive)
+    {
+      if (!displayEnabled)
       {
-        if (currentTargetMac != lastDrawnMac)
-        {
-          updateOLEDTarget("Metasshole", currentTargetMac, currentTargetRssi, true);
-          lastDrawnMac = currentTargetMac;
-          lastDrawnRssi = currentTargetRssi;
-        }
-        else if (abs(currentTargetRssi - lastDrawnRssi) >= 2)
-        {
-          updateOLEDTarget("Metasshole", currentTargetMac, currentTargetRssi, false);
-          lastDrawnRssi = currentTargetRssi;
-        }
+        displayEnabled = true;
+        display.oled_command(SH110X_DISPLAYON);
+        Serial.println("\n[SYSTEM] Display On - Target Identified");
+        lastDrawnMac = "";
+      }
+
+      if (targetDetectedInThisScan)
+      {
+        triggerHaptic();
+      }
+
+      if (currentTargetMac != lastDrawnMac)
+      {
+        updateOLEDTarget("Metasshole", currentTargetMac, currentTargetRssi, true);
+        lastDrawnMac = currentTargetMac;
+        lastDrawnRssi = currentTargetRssi;
+      }
+      else if (abs(currentTargetRssi - lastDrawnRssi) >= 2)
+      {
+        updateOLEDTarget("Metasshole", currentTargetMac, currentTargetRssi, false);
+        lastDrawnRssi = currentTargetRssi;
       }
     }
     else
