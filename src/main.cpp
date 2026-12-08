@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include <Arduino.h>
+#include "glasses_detect.h"
 #include <freertos/queue.h>
 #include <BLEDevice.h>
 #include <BLEUtils.h>
@@ -49,23 +50,13 @@ const char *META_NAME_HINTS[] = {
     "Qqqq",
 };
 
-const uint16_t META_COMPANY_ID = 0x01AB;
-const uint16_t META_TECHNOLOGIES_COMPANY_ID = 0x058E;
-const uint16_t LUXOTTICA_COMPANY_ID = 0x0D53;
-const uint16_t META_QUEST_SERVICE_UUID = 0xFD5F;
-const uint16_t META_SERVICE_UUIDS[] = {0xFEB7, 0xFEB8};
-const char META_GLASSES_TOKEN[] = "META_RB_GLASS";
-
 const uint8_t CONFIDENCE_MAC = 35;
-const uint8_t CONFIDENCE_META = 45;
-const uint8_t CONFIDENCE_LUXOTTICA = 49;
 const uint8_t CONFIDENCE_NAME = 70;
-const uint8_t CONFIDENCE_TOKEN = 72;
 const uint8_t STRONG_MATCH_CONFIDENCE = CONFIDENCE_NAME;
 
-// The token's framing is not field-validated. Enabling this is an experiment,
-// not a confirmation that a device is recording.
-bool enableExperimentalGlassesToken = false;
+// The token's framing is not field-validated. Treat matches as experimental
+// device detections until confirmed against real advertisements.
+bool enableExperimentalGlassesToken = true;
 
 // --- SETTINGS ---
 bool discoveryMode = true; // Print every advertisement and its raw payload to Serial
@@ -333,13 +324,7 @@ void showScanning(bool active)
   display.display();
 }
 
-struct MatchResult
-{
-  uint8_t confidence = 0;
-  const char *label = "";
-  const char *reason = "";
-  const char *gatedReason = nullptr;
-};
+using MatchResult = GlassesMatch;
 
 void considerMatch(MatchResult &result, uint8_t confidence, const char *label, const char *reason)
 {
@@ -349,36 +334,6 @@ void considerMatch(MatchResult &result, uint8_t confidence, const char *label, c
     result.label = label;
     result.reason = reason;
   }
-}
-
-bool advertisesServiceUuid(BLEAdvertisedDevice &device, uint16_t uuid)
-{
-  BLEUUID expected(uuid);
-  for (int i = 0; i < device.getServiceUUIDCount(); ++i)
-  {
-    if (device.getServiceUUID(i).equals(expected))
-      return true;
-  }
-  for (int i = 0; i < device.getServiceDataUUIDCount(); ++i)
-  {
-    if (device.getServiceDataUUID(i).equals(expected))
-      return true;
-  }
-  return false;
-}
-
-bool containsGlassesToken(const uint8_t *data, size_t length)
-{
-  const size_t tokenLength = sizeof(META_GLASSES_TOKEN) - 1;
-  if (length < tokenLength)
-    return false;
-
-  for (size_t offset = 0; offset + tokenLength <= length; ++offset)
-  {
-    if (memcmp(data + offset, META_GLASSES_TOKEN, tokenLength) == 0)
-      return true;
-  }
-  return false;
 }
 
 void logAdvertisement(BLEAdvertisedDevice &device, const String &mac, const String &name,
@@ -415,48 +370,16 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
     foundMAC.toUpperCase();
     MatchResult match;
 
-    if (advertisesServiceUuid(advertisedDevice, META_QUEST_SERVICE_UUID))
-      match.gatedReason = "service UUID 0xFD5F requires a company-ID glasses token";
-
-    for (uint16_t serviceUuid : META_SERVICE_UUIDS)
-    {
-      if (advertisesServiceUuid(advertisedDevice, serviceUuid))
-      {
-        considerMatch(match, CONFIDENCE_META, "Meta UUID", "Meta member service UUID");
-        break;
-      }
-    }
-
-    if (advertisedDevice.haveManufacturerData())
-    {
-      std::string manufacturerData = advertisedDevice.getManufacturerData();
-      if (manufacturerData.length() >= 2)
-      {
-        const uint8_t *data = reinterpret_cast<const uint8_t *>(manufacturerData.data());
-        const size_t dataLength = manufacturerData.length();
-        const uint16_t companyId = (uint16_t)data[0] | ((uint16_t)data[1] << 8);
-        const bool metaCompany = companyId == META_COMPANY_ID || companyId == META_TECHNOLOGIES_COMPANY_ID;
-
-        if (enableExperimentalGlassesToken && metaCompany &&
-            containsGlassesToken(data + 2, dataLength - 2))
-        {
-          considerMatch(match, CONFIDENCE_TOKEN, "Glasses?", "experimental META_RB_GLASS token");
-        }
-
-        if (companyId == META_COMPANY_ID)
-          considerMatch(match, CONFIDENCE_META, "Meta/Quest", "Meta company ID 0x01AB");
-        else if (companyId == META_TECHNOLOGIES_COMPANY_ID)
-          match.gatedReason = "company ID 0x058E requires glasses token";
-        else if (companyId == LUXOTTICA_COMPANY_ID)
-          considerMatch(match, CONFIDENCE_LUXOTTICA, "Luxottica?", "Luxottica company ID 0x0D53");
-      }
-    }
+    classifyGlassesPayload(advertisedDevice.getPayload(), advertisedDevice.getPayloadLength(),
+                           enableExperimentalGlassesToken, match);
 
     String normalizedName = foundName;
     normalizedName.toLowerCase();
     for (const char *nameHint : META_NAME_HINTS)
     {
-      if (normalizedName.indexOf(nameHint) >= 0)
+      String normalizedHint = String(nameHint);
+      normalizedHint.toLowerCase();
+      if (normalizedName.indexOf(normalizedHint) >= 0)
       {
         considerMatch(match, CONFIDENCE_NAME, "Glasses ID", "glasses device-name hint");
         break;

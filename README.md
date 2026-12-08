@@ -12,7 +12,7 @@ A compact ESP32-based alert device that scans for a specific Bluetooth Low Energ
 
 ## What It Does
 
-- Continuously scans for Meta devices using BLE advertisement signatures.
+- Continuously scans for Meta and HeyCyan devices using BLE advertisement signatures.
 - Displays the target's name, MAC address, and RSSI signal strength on a small OLED.
 - Triggers haptic feedback when the target is detected.
 - Provides button controls for OLED power, scanning pause/resume, and deep sleep/wake.
@@ -55,16 +55,25 @@ All buttons are active-low and debounced. Press and release a button once per ac
 
 ## Configuration
 
-Edit the signature lists in `src/main.cpp` to configure detection:
+Edit `src/main.cpp` to configure the public MAC prefixes (OUIs) and case-insensitive device-name hints. Edit `src/glasses_detect.cpp` to configure advertisement-payload signatures:
 
-- `META_MAC_PREFIXES`: public/fixed MAC address prefixes (OUIs).
-- `META_COMPANY_IDS`: Bluetooth company IDs for Meta Platforms, Meta Platforms Technologies, and Luxottica.
-- `META_SERVICE_UUID`: Meta's advertised 16-bit service UUID (`0xFD5F`).
-- `META_NAME_HINTS`: case-insensitive device-name substrings.
+- Meta Platforms (`0x01AB`), Meta Platforms Technologies (`0x058E`), and Luxottica (`0x0D53`) company IDs.
+- Meta member service UUIDs `0xFEB7` and `0xFEB8`, plus the Quest-associated `0xFD5F`.
+- HeyCyan SDK service UUID `7905FFF0-B5CE-4E99-A40F-4B1E122D00D0`, matched in full in 128-bit UUID lists and service data.
 
-A match on any signature triggers an alert. MAC prefixes alone can miss devices that advertise randomized private BLE addresses. Advertisement contents vary by device model and state, and Meta company IDs or service UUIDs can also match other Meta hardware.
+The highest-confidence signature in each advertisement determines the alert. Payload signatures work without a fixed MAC address, and UUID-only advertisements do not need manufacturer data. Bare `0x058E` company IDs and `0xFD5F` service UUIDs remain gated because they can match other Meta hardware. Other company IDs, service UUIDs, names, and public OUIs can still produce weak matches. Confidence reflects signature specificity, not device activity.
 
-Enable `discoveryMode` to print every unmatched BLE device seen to Serial:
+The experimental `META_RB_GLASS` token detector is enabled by default in `src/main.cpp`:
+
+```cpp
+bool enableExperimentalGlassesToken = true;
+```
+
+When present alongside a Meta company ID, the token un-gates the company record and produces a higher-confidence device detection. Its framing still requires field validation; set the flag to `false` to disable token matching.
+
+Scanning is passive: the firmware does not transmit scan requests. Devices that only put identifying fields in scan responses can therefore be missed. Advertisement contents also vary by device model and state.
+
+Enable `discoveryMode` to print every unmatched BLE device and its raw payload to Serial:
 
 ```cpp
 bool discoveryMode = true;
