@@ -21,6 +21,7 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_SH110X.h>
 #include <Adafruit_DRV2605.h>
+#include <esp_sleep.h>
 
 // --- CONFIGURATION ---
 String targetMAC = "F7:CC:E1:EB:05:A8";
@@ -87,21 +88,25 @@ int lastDrawnRssi = -127;
 // OLED SH1107 I2C: SDA = GPIO23, SCL = GPIO22
 // DRV2605L Haptic  I2C: SDA = GPIO23, SCL = GPIO22 (shared with OLED)
 //
-// The original HUZZAH32 has no onboard pushbuttons. For display on/off
-// control, wire an external momentary button from GPIO15 to GND. For
-// scanning pause/resume control, wire another button from GPIO32 to GND.
+// The original HUZZAH32 has no onboard pushbuttons. The OLED FeatherWing
+// provides Button A on GPIO15 for display on/off, Button B on GPIO32 for
+// scanning pause/resume, and Button C on GPIO14 for deep sleep/wake.
 //
 // --- BUTTON CONFIG ---
 #define BUTTON_A 15
 #define BUTTON_B 32
+#define BUTTON_C 14
 const int BUTTON_A_PIN = BUTTON_A;
 const int BUTTON_B_PIN = BUTTON_B;
+const int BUTTON_C_PIN = BUTTON_C;
 
 // --- BUTTON STATE ---
 bool buttonAPressed = false;
 bool buttonBPressed = false;
+bool buttonCPressed = false;
 unsigned long lastDebounceTimeA = 0;
 unsigned long lastDebounceTimeB = 0;
+unsigned long lastDebounceTimeC = 0;
 const long debounceDelay = 50;
 
 // --- OLED FUNCTION ---
@@ -343,6 +348,7 @@ void setup()
   // --- Button Setup ---
   pinMode(BUTTON_A_PIN, INPUT_PULLUP);
   pinMode(BUTTON_B_PIN, INPUT_PULLUP);
+  pinMode(BUTTON_C_PIN, INPUT_PULLUP);
 
   // --- HAPTIC SETUP ---
   // DRV2605L shares the same I2C bus as the OLED (SDA=GPIO23, SCL=GPIO22).
@@ -375,11 +381,40 @@ void setup()
   Serial.println("BLE Scan Initialized.");
 }
 
+void enterDeepSleep()
+{
+  scanningEnabled = false;
+  scanFinished = false;
+  if (scanInProgress)
+  {
+    pBLEScan->stop();
+    scanInProgress = false;
+  }
+
+  if (hapticReady)
+  {
+#if HAPTIC_PROFILE == 4
+    drv.setRealtimeValue(0);
+#else
+    drv.stop();
+#endif
+  }
+
+  displayEnabled = false;
+  display.oled_command(SH110X_DISPLAYOFF);
+
+  Serial.println("\n[SYSTEM] Deep sleep - press Button C to wake");
+  Serial.flush();
+  esp_sleep_enable_ext0_wakeup((gpio_num_t)BUTTON_C_PIN, 0);
+  esp_deep_sleep_start();
+}
+
 // --- BUTTON HANDLING ---
 void handleButtons()
 {
   int currentButtonA = digitalRead(BUTTON_A_PIN);
   int currentButtonB = digitalRead(BUTTON_B_PIN);
+  int currentButtonC = digitalRead(BUTTON_C_PIN);
 
   // Button A: Toggle display (active low)
   if (currentButtonA == LOW)
@@ -414,6 +449,21 @@ void handleButtons()
   else
   {
     buttonBPressed = false;
+  }
+
+  // Button C: Enter deep sleep; the next press wakes and reboots (active low)
+  if (currentButtonC == LOW)
+  {
+    if (!buttonCPressed && (millis() - lastDebounceTimeC) > debounceDelay)
+    {
+      buttonCPressed = true;
+      lastDebounceTimeC = millis();
+      enterDeepSleep();
+    }
+  }
+  else
+  {
+    buttonCPressed = false;
   }
 }
 
