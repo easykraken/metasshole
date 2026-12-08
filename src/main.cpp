@@ -88,15 +88,20 @@ int lastDrawnRssi = -127;
 // DRV2605L Haptic  I2C: SDA = GPIO23, SCL = GPIO22 (shared with OLED)
 //
 // The original HUZZAH32 has no onboard pushbuttons. For display on/off
-// control, wire an external momentary button from GPIO15 to GND.
+// control, wire an external momentary button from GPIO15 to GND. For
+// scanning pause/resume control, wire another button from GPIO32 to GND.
 //
 // --- BUTTON CONFIG ---
 #define BUTTON_A 15
+#define BUTTON_B 32
 const int BUTTON_A_PIN = BUTTON_A;
+const int BUTTON_B_PIN = BUTTON_B;
 
 // --- BUTTON STATE ---
 bool buttonAPressed = false;
+bool buttonBPressed = false;
 unsigned long lastDebounceTimeA = 0;
+unsigned long lastDebounceTimeB = 0;
 const long debounceDelay = 50;
 
 // --- OLED FUNCTION ---
@@ -337,6 +342,7 @@ void setup()
 
   // --- Button Setup ---
   pinMode(BUTTON_A_PIN, INPUT_PULLUP);
+  pinMode(BUTTON_B_PIN, INPUT_PULLUP);
 
   // --- HAPTIC SETUP ---
   // DRV2605L shares the same I2C bus as the OLED (SDA=GPIO23, SCL=GPIO22).
@@ -373,6 +379,7 @@ void setup()
 void handleButtons()
 {
   int currentButtonA = digitalRead(BUTTON_A_PIN);
+  int currentButtonB = digitalRead(BUTTON_B_PIN);
 
   // Button A: Toggle display (active low)
   if (currentButtonA == LOW)
@@ -390,6 +397,23 @@ void handleButtons()
   else
   {
     buttonAPressed = false;
+  }
+
+  // Button B: Toggle scanning/hunting (active low)
+  if (currentButtonB == LOW)
+  {
+    if (!buttonBPressed && (millis() - lastDebounceTimeB) > debounceDelay)
+    {
+      buttonBPressed = true;
+      lastDebounceTimeB = millis();
+      scanningEnabled = !scanningEnabled;
+      Serial.printf("\n[SYSTEM] Hunting %s\n", scanningEnabled ? "Resumed" : "Paused");
+      lastDrawnMac = "";
+    }
+  }
+  else
+  {
+    buttonBPressed = false;
   }
 }
 
