@@ -26,10 +26,10 @@ A compact ESP32-based alert device that scans for a specific Bluetooth Low Energ
 
 ## Hardware
 
-- **ESP32** (tested on Adafruit HUZZAH32 / `featheresp32`)
-- **SH1107 OLED** (128x64, I2C)
-- **DRV2605L haptic driver** with ERM vibration motor
-- OLED FeatherWing buttons A, B, and C, or external momentary buttons wired from the listed GPIO to GND
+- **ESP32** (tested on **[Adafruit HUZZAH32](https://www.adafruit.com/product/3405)** / `featheresp32`)
+- **[Adafruit FeatherWing OLED](https://www.adafruit.com/product/4650)** (128x64, I2C)
+- **[DRV2605L](https://www.adafruit.com/product/2305)** haptic motor controller
+- **[Vybronics VC1234B016F](https://www.vybronics.com/coin-vibration-motors/with-brushes/v-c1234b016f)** ERM vibration motor
 
 ### Wiring
 
