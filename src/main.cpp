@@ -342,7 +342,19 @@ void setup()
 
   display.setRotation(1);
   display.clearDisplay();
-  display.display();
+  if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0)
+  {
+    display.setTextSize(1);
+    display.setTextColor(SH110X_WHITE);
+    display.setCursor(0, 0);
+    display.println("Waking");
+    display.display();
+    delay(1100);
+  }
+  else
+  {
+    display.display();
+  }
   display.oled_command(SH110X_DISPLAYOFF);
 
   // --- Button Setup ---
