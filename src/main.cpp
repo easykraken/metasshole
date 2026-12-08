@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include <Arduino.h>
+#include <freertos/queue.h>
 #include <BLEDevice.h>
 #include <BLEUtils.h>
 #include <BLEScan.h>
@@ -95,9 +96,19 @@ const uint8_t HAPTIC_RTP_INTENSITY = 0x70;
 const unsigned long HAPTIC_RTP_PULSE_MS = 250; // on-time per buzz (ms)
 
 unsigned long lastHapticTime = 0;
+unsigned long hapticPulseStartedAt = 0;
+bool hapticPulseActive = false;
 bool hapticReady = false;
 
 // --- GLOBAL STATE TRACKING ---
+struct TargetDetection
+{
+  char mac[18];
+  char name[32];
+  int rssi;
+};
+QueueHandle_t targetDetectionQueue = nullptr;
+
 String currentTargetMac = "";
 String currentTargetName = "";
 int currentTargetRssi = -127;
@@ -203,6 +214,17 @@ void updateOLEDTarget(String name, String mac, int rssi, bool fullRefresh)
   display.display();
 }
 
+void updateHapticPulse()
+{
+#if HAPTIC_PROFILE == 4
+  if (hapticPulseActive && millis() - hapticPulseStartedAt >= HAPTIC_RTP_PULSE_MS)
+  {
+    drv.setRealtimeValue(0);
+    hapticPulseActive = false;
+  }
+#endif
+}
+
 void triggerHaptic()
 {
   if (!hapticReady)
@@ -249,11 +271,11 @@ void triggerHaptic()
     // RTP mode: fixed intensity, simple on/off intervals.
     // Tweak HAPTIC_RTP_INTENSITY up top: try 0x20, 0x30, 0x40, 0x50, 0x60.
     drv.setRealtimeValue(HAPTIC_RTP_INTENSITY);
+    hapticPulseStartedAt = now;
+    hapticPulseActive = true;
     Serial.printf("[HAPTIC] Profile 4 - RTP intensity 0x%02X (%d), on %lums, off %lums\n",
                   HAPTIC_RTP_INTENSITY, HAPTIC_RTP_INTENSITY,
                   HAPTIC_RTP_PULSE_MS, cooldown);
-    delay(HAPTIC_RTP_PULSE_MS);
-    drv.setRealtimeValue(0);
 #else
     drv.setWaveform(0, 47);
     drv.setWaveform(1, 0);
@@ -321,6 +343,7 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
 
     foundMAC.toUpperCase();
 
+    // --- 1. MAC PREFIX CHECK ---
     bool matchesMacPrefix = false;
     for (const char *prefix : META_MAC_PREFIXES)
     {
@@ -331,6 +354,7 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
       }
     }
 
+    // --- 2. COMPANY ID CHECK ---
     bool matchesCompanyId = false;
     if (advertisedDevice.haveManufacturerData())
     {
@@ -350,8 +374,10 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
       }
     }
 
+    // --- 3. SERVICE UUID CHECK ---
     bool matchesService = advertisedDevice.isAdvertisingService(BLEUUID(META_SERVICE_UUID));
 
+    // --- 4. NAME HINT CHECK ---
     String normalizedName = foundName;
     normalizedName.toLowerCase();
     bool matchesName = false;
@@ -366,31 +392,55 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
       }
     }
 
-    bool isMetaDevice = matchesMacPrefix || matchesCompanyId || matchesService || matchesName;
+    // --- FINAL DECISION ---
+    // We only count a MAC Prefix match if the address is public.
+    // Everything else remains a simple "OR" match.
+    bool isPublicAddress = advertisedDevice.getAddressType() == BLE_ADDR_TYPE_PUBLIC;
+    bool isMetaDevice = (matchesMacPrefix && isPublicAddress) || matchesCompanyId || matchesService || matchesName;
 
     if (isMetaDevice)
     {
-      // 1. TARGET FOUND: Update globals and Serial
-      targetDetectedInThisScan = true;
-      currentTargetMac = foundMAC;
-      currentTargetName = (foundName == "" || foundName == "Unknown") ? "Target" : foundName;
-      currentTargetRssi = rssi;
+      // 1. TARGET FOUND: Queue the latest detection for the main loop
+      String targetName = (foundName == "" || foundName == "Unknown") ? "Target" : foundName;
+      TargetDetection detection = {};
+      strncpy(detection.mac, foundMAC.c_str(), sizeof(detection.mac) - 1);
+      strncpy(detection.name, targetName.c_str(), sizeof(detection.name) - 1);
+      detection.rssi = rssi;
+      if (targetDetectionQueue != nullptr)
+      {
+        xQueueOverwrite(targetDetectionQueue, &detection);
+      }
 
       const char *matchReason = matchesCompanyId ? "company ID" : matchesService ? "service UUID"
                                                               : matchesName      ? "device name"
                                                                                  : "MAC prefix";
       Serial.printf("[TARGET] Name: %s | MAC: %s | RSSI: %d | Match: %s\n",
-                    currentTargetName.c_str(), currentTargetMac.c_str(), rssi, matchReason);
+                    targetName.c_str(), foundMAC.c_str(), rssi, matchReason);
     }
     else if (discoveryMode)
     {
-      // 2. DISCOVERY: Serial ONLY (Does not affect OLED)
+      // 2. DISCOVERY: Serial ONLY
       String displayName = (foundName == "" || foundName == "Unknown") ? "Unknown" : foundName;
       Serial.printf("[DISCOVERY] Name: %s | MAC: %s | RSSI: %d\n",
                     displayName.c_str(), foundMAC.c_str(), rssi);
     }
   }
 };
+
+void processTargetDetection()
+{
+  if (targetDetectionQueue == nullptr)
+    return;
+
+  TargetDetection detection;
+  if (xQueueReceive(targetDetectionQueue, &detection, 0) != pdTRUE)
+    return;
+
+  targetDetectedInThisScan = true;
+  currentTargetMac = String(detection.mac);
+  currentTargetName = String(detection.name);
+  currentTargetRssi = detection.rssi;
+}
 
 void setup()
 {
@@ -458,6 +508,11 @@ void setup()
   }
 
   // --- BLE Scan Initialization ---
+  targetDetectionQueue = xQueueCreate(1, sizeof(TargetDetection));
+  if (targetDetectionQueue == nullptr)
+  {
+    Serial.println("ERROR: Could not create target detection queue.");
+  }
   BLEDevice::init("");
   pBLEScan = BLEDevice::getScan();
   pBLEScan->setAdvertisedDeviceCallbacks(new MyAdvertisedDeviceCallbacks());
@@ -481,6 +536,7 @@ void enterDeepSleep()
   {
 #if HAPTIC_PROFILE == 4
     drv.setRealtimeValue(0);
+    hapticPulseActive = false;
 #else
     drv.stop();
 #endif
@@ -571,6 +627,8 @@ void scanCompleteCB(BLEScanResults results)
 
 void loop()
 {
+  updateHapticPulse();
+
   // --- Button Input Handling (NON-BLOCKING) ---
   handleButtons();
 
@@ -590,6 +648,8 @@ void loop()
         scanInProgress = false; // start failed; retry next loop
       }
     }
+
+    processTargetDetection();
 
     // Reap a finished scan.
     if (scanFinished)
@@ -644,6 +704,8 @@ void loop()
   }
   else
   {
+    processTargetDetection();
+
     // Show paused state
     showScanning(false);
     lastDrawnMac = "";
