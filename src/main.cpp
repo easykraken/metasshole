@@ -346,7 +346,7 @@ void setup()
   {
     display.setTextSize(1);
     display.setTextColor(SH110X_WHITE);
-    display.setCursor(0, 0);
+    display.setCursor(46, 28);
     display.println("Waking");
     display.display();
     delay(1100);
@@ -416,7 +416,7 @@ void enterDeepSleep()
   display.clearDisplay();
   display.setTextSize(1);
   display.setTextColor(SH110X_WHITE);
-  display.setCursor(0, 0);
+  display.setCursor(31, 28);
   display.println("Hibernating");
   display.display();
   delay(1100);
