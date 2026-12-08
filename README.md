@@ -15,7 +15,7 @@ A compact ESP32-based alert device that scans for a specific Bluetooth Low Energ
 - Continuously scans for a configured BLE device (by MAC address and/or device name).
 - Displays the target's name, MAC address, and RSSI signal strength on a small OLED.
 - Triggers haptic feedback when the target is detected.
-- Supports an optional button to pause/resume scanning.
+- Provides button controls for OLED power, scanning pause/resume, and deep sleep/wake.
 
 > [!WARNING]
 > This firmware is a passive BLE scanner and alert device only. It does not transmit or jam signals.
@@ -29,7 +29,7 @@ A compact ESP32-based alert device that scans for a specific Bluetooth Low Energ
 - **ESP32** (tested on Adafruit HUZZAH32 / `featheresp32`)
 - **SH1107 OLED** (128x64, I2C)
 - **DRV2605L haptic driver** with ERM vibration motor
-- Optional external momentary button from GPIO15 to GND
+- OLED FeatherWing buttons A, B, and C, or external momentary buttons wired from the listed GPIO to GND
 
 ### Wiring
 
@@ -38,6 +38,18 @@ A compact ESP32-based alert device that scans for a specific Bluetooth Low Energ
 | OLED SH1107 | GPIO23 | GPIO22 | I2C              |
 | DRV2605L    | GPIO23 | GPIO22 | shared I2C bus   |
 | Button A    | —      | GPIO15 | momentary to GND |
+| Button B    | —      | GPIO32 | momentary to GND |
+| Button C    | —      | GPIO14 | momentary to GND |
+
+### Button Controls
+
+All buttons are active-low and debounced. Press and release a button once per action.
+
+| Button | Behavior |
+| ------ | -------- |
+| **A** | Toggles the OLED on or off without stopping BLE scanning or haptic alerts. An active target automatically turns the display back on. |
+| **B** | Pauses or resumes scanning ("hunting"). While paused, the OLED shows `Waiting for Input...` when the display is on. |
+| **C** | Stops scanning and haptic feedback, shows a centered `Hibernating` message for about 1.1 seconds, turns off the OLED, and enters deep sleep. Press **C** again to wake and restart the device. A centered `Waking` message appears for about 1.1 seconds, then the OLED turns off until Button **A** is pressed or a target is detected. |
 
 ---
 
