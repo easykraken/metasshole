@@ -24,8 +24,35 @@
 #include <esp_sleep.h>
 
 // --- CONFIGURATION ---
-String targetMAC = "F7:CC:E1:EB:05:A8";
-String targetName = "Qqqq";
+const char *META_MAC_PREFIXES[] = {
+    "2C:26:17",
+    "48:05:60",
+    "50:99:03",
+    "78:C4:FA",
+    "80:F3:EF",
+    "84:57:F7",
+    "88:25:08",
+    "94:F9:29",
+    "B4:17:A8",
+    "C0:DD:8A",
+    "CC:A1:74",
+    "D0:B3:C2",
+    "D4:D6:59",
+    "F4:4E:35",
+};
+const uint16_t META_COMPANY_IDS[] = {
+    0x01AB, // Meta Platforms, Inc.
+    0x058E, // Meta Platforms Technologies, LLC
+    0x0D53, // Luxottica Group S.p.A
+};
+const uint16_t META_SERVICE_UUID = 0xFD5F;
+const char *META_NAME_HINTS[] = {
+    "ray-ban",
+    "rayban",
+    "meta glasses",
+    "luxottica",
+    "Qqqq",
+};
 
 // --- SETTINGS ---
 bool discoveryMode = true; // Print every device seen to Serial
@@ -50,9 +77,9 @@ Adafruit_DRV2605 drv;
 // 4 = RTP mode: fixed intensity, simple on/off intervals while target is present
 #define HAPTIC_PROFILE 4
 
-const uint8_t HAPTIC_EFFECT_STRONG = 50;   // Buzz 4 - 100% (stronger than 47)
+const uint8_t HAPTIC_EFFECT_STRONG = 50; // Buzz 4 - 100% (stronger than 47)
 const uint8_t HAPTIC_BURST_PULSES = 3;
-const unsigned long HAPTIC_COOLDOWN_MS = 1500;     // off-time between buzzes (ms)
+const unsigned long HAPTIC_COOLDOWN_MS = 1500;      // off-time between buzzes (ms)
 const unsigned long HAPTIC_COOLDOWN_CLOSE_MS = 400; // used by profile 3 when RSSI is strong
 
 // RTP-mode tuning (Profile 4) — simple interval buzzer
@@ -112,7 +139,8 @@ const long debounceDelay = 50;
 // --- OLED FUNCTION ---
 void updateOLEDTarget(String name, String mac, int rssi, bool fullRefresh)
 {
-  if (!displayEnabled) return;
+  if (!displayEnabled)
+    return;
 
   // 1. Handle the "Full Refresh" (When a new device is found or we just started)
   if (fullRefresh)
@@ -177,7 +205,8 @@ void updateOLEDTarget(String name, String mac, int rssi, bool fullRefresh)
 
 void triggerHaptic()
 {
-  if (!hapticReady) return;
+  if (!hapticReady)
+    return;
 
   unsigned long cooldown = HAPTIC_COOLDOWN_MS;
 #if HAPTIC_PROFILE == 3
@@ -236,7 +265,8 @@ void triggerHaptic()
 
 void showScanning(bool active)
 {
-  if (!displayEnabled) return;
+  if (!displayEnabled)
+    return;
 
   // The loop now runs fast (non-blocking scan), so avoid redrawing this
   // static screen every iteration: only redraw when the state changes or
@@ -279,8 +309,8 @@ void showScanning(bool active)
   display.display();
 }
 
-// ————————————————————————————————————o————————————————————————————————————o targetMAC -->
-// ————————————————————————————————————o Searched based on targetMAC —>
+// ————————————————————————————————————o————————————————————————————————o Meta signatures -->
+// ————————————————————————————————————o Match Meta BLE advertisement data —>
 class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
 {
   void onResult(BLEAdvertisedDevice advertisedDevice)
@@ -290,14 +320,55 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
     int rssi = advertisedDevice.getRSSI();
 
     foundMAC.toUpperCase();
-    String upperTargetMAC = targetMAC;
-    upperTargetMAC.toUpperCase();
 
-    // Match if MAC matches OR if targetName is set and matches (case-insensitive)
-    bool isFlipper = (foundMAC == upperTargetMAC) ||
-                     (targetName != "" && foundName.equalsIgnoreCase(targetName));
+    bool matchesMacPrefix = false;
+    for (const char *prefix : META_MAC_PREFIXES)
+    {
+      if (foundMAC.startsWith(prefix))
+      {
+        matchesMacPrefix = true;
+        break;
+      }
+    }
 
-    if (isFlipper)
+    bool matchesCompanyId = false;
+    if (advertisedDevice.haveManufacturerData())
+    {
+      std::string manufacturerData = advertisedDevice.getManufacturerData();
+      if (manufacturerData.length() >= 2)
+      {
+        const uint8_t *data = reinterpret_cast<const uint8_t *>(manufacturerData.data());
+        uint16_t companyId = (uint16_t)data[0] | ((uint16_t)data[1] << 8);
+        for (uint16_t metaCompanyId : META_COMPANY_IDS)
+        {
+          if (companyId == metaCompanyId)
+          {
+            matchesCompanyId = true;
+            break;
+          }
+        }
+      }
+    }
+
+    bool matchesService = advertisedDevice.isAdvertisingService(BLEUUID(META_SERVICE_UUID));
+
+    String normalizedName = foundName;
+    normalizedName.toLowerCase();
+    bool matchesName = false;
+    for (const char *nameHint : META_NAME_HINTS)
+    {
+      String normalizedHint = String(nameHint);
+      normalizedHint.toLowerCase();
+      if (normalizedName.indexOf(normalizedHint) >= 0)
+      {
+        matchesName = true;
+        break;
+      }
+    }
+
+    bool isMetaDevice = matchesMacPrefix || matchesCompanyId || matchesService || matchesName;
+
+    if (isMetaDevice)
     {
       // 1. TARGET FOUND: Update globals and Serial
       targetDetectedInThisScan = true;
@@ -305,8 +376,11 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
       currentTargetName = (foundName == "" || foundName == "Unknown") ? "Target" : foundName;
       currentTargetRssi = rssi;
 
-      Serial.printf("[TARGET] Name: %s | MAC: %s | RSSI: %d\n",
-                    currentTargetName.c_str(), currentTargetMac.c_str(), rssi);
+      const char *matchReason = matchesCompanyId ? "company ID" : matchesService ? "service UUID"
+                                                              : matchesName      ? "device name"
+                                                                                 : "MAC prefix";
+      Serial.printf("[TARGET] Name: %s | MAC: %s | RSSI: %d | Match: %s\n",
+                    currentTargetName.c_str(), currentTargetMac.c_str(), rssi, matchReason);
     }
     else if (discoveryMode)
     {
@@ -370,7 +444,7 @@ void setup()
   }
   else
   {
-    drv.selectLibrary(1);          // Library 1 is for ERM (pancake vibration) motors
+    drv.selectLibrary(1); // Library 1 is for ERM (pancake vibration) motors
 #if HAPTIC_PROFILE == 4
     drv.setMode(DRV2605_MODE_REALTIME); // Real-Time Playback (RTP) for raw PWM intensity
     Serial.printf("SUCCESS: DRV2605 haptic driver initialized (RTP mode, profile %d).\n",

@@ -12,7 +12,7 @@ A compact ESP32-based alert device that scans for a specific Bluetooth Low Energ
 
 ## What It Does
 
-- Continuously scans for a configured BLE device (by MAC address and/or device name).
+- Continuously scans for Meta devices using BLE advertisement signatures.
 - Displays the target's name, MAC address, and RSSI signal strength on a small OLED.
 - Triggers haptic feedback when the target is detected.
 - Provides button controls for OLED power, scanning pause/resume, and deep sleep/wake.
@@ -55,14 +55,16 @@ All buttons are active-low and debounced. Press and release a button once per ac
 
 ## Configuration
 
-Edit `src/main.cpp` to set the target you want to detect:
+Edit the signature lists in `src/main.cpp` to configure detection:
 
-```cpp
-String targetMAC = "F7:CC:E1:EB:05:A8";
-String targetName = "rhythm";
-```
+- `META_MAC_PREFIXES`: public/fixed MAC address prefixes (OUIs).
+- `META_COMPANY_IDS`: Bluetooth company IDs for Meta Platforms, Meta Platforms Technologies, and Luxottica.
+- `META_SERVICE_UUID`: Meta's advertised 16-bit service UUID (`0xFD5F`).
+- `META_NAME_HINTS`: case-insensitive device-name substrings.
 
-Enable `discoveryMode` to print every BLE device seen to Serial:
+A match on any signature triggers an alert. MAC prefixes alone can miss devices that advertise randomized private BLE addresses. Advertisement contents vary by device model and state, and Meta company IDs or service UUIDs can also match other Meta hardware.
+
+Enable `discoveryMode` to print every unmatched BLE device seen to Serial:
 
 ```cpp
 bool discoveryMode = true;
