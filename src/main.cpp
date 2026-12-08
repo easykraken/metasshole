@@ -41,12 +41,6 @@ const char *META_MAC_PREFIXES[] = {
     "D4:D6:59",
     "F4:4E:35",
 };
-const uint16_t META_COMPANY_IDS[] = {
-    0x01AB, // Meta Platforms, Inc.
-    0x058E, // Meta Platforms Technologies, LLC
-    0x0D53, // Luxottica Group S.p.A
-};
-const uint16_t META_SERVICE_UUID = 0xFD5F;
 const char *META_NAME_HINTS[] = {
     "ray-ban",
     "rayban",
@@ -55,9 +49,28 @@ const char *META_NAME_HINTS[] = {
     "Qqqq",
 };
 
+const uint16_t META_COMPANY_ID = 0x01AB;
+const uint16_t META_TECHNOLOGIES_COMPANY_ID = 0x058E;
+const uint16_t LUXOTTICA_COMPANY_ID = 0x0D53;
+const uint16_t META_QUEST_SERVICE_UUID = 0xFD5F;
+const uint16_t META_SERVICE_UUIDS[] = {0xFEB7, 0xFEB8};
+const char META_GLASSES_TOKEN[] = "META_RB_GLASS";
+
+const uint8_t CONFIDENCE_MAC = 35;
+const uint8_t CONFIDENCE_META = 45;
+const uint8_t CONFIDENCE_LUXOTTICA = 49;
+const uint8_t CONFIDENCE_NAME = 70;
+const uint8_t CONFIDENCE_TOKEN = 72;
+const uint8_t STRONG_MATCH_CONFIDENCE = CONFIDENCE_NAME;
+
+// The token's framing is not field-validated. Enabling this is an experiment,
+// not a confirmation that a device is recording.
+bool enableExperimentalGlassesToken = false;
+
 // --- SETTINGS ---
-bool discoveryMode = true; // Print every device seen to Serial
+bool discoveryMode = true; // Print every advertisement and its raw payload to Serial
 int scanTime = 1;          // BLE scan duration in seconds
+const uint8_t TARGET_GRACE_SCANS = 2;
 bool scanningEnabled = true;
 BLEScan *pBLEScan;
 volatile bool scanInProgress = false; // True while an async BLE scan is running
@@ -71,16 +84,17 @@ bool displayEnabled = false;
 Adafruit_DRV2605 drv;
 
 // Haptic test profiles — change this one number to compare feel
-// 0 = original: single Buzz 1 (effect 47), 1500ms cooldown
-// 1 = stronger single buzz: Buzz 4 (effect 50), 1500ms cooldown
-// 2 = triple burst of effect 50, 1500ms cooldown
-// 3 = triple burst of effect 50, cooldown shortens as target gets closer
+// 0 = original: single Buzz 1 (effect 47), 1500ms strong-match cooldown
+// 1 = stronger single buzz: Buzz 4 (effect 50), 1500ms strong-match cooldown
+// 2 = triple burst of effect 50, 1500ms strong-match cooldown
+// 3 = triple burst of effect 50, strong-match cooldown shortens as target gets closer
 // 4 = RTP mode: fixed intensity, simple on/off intervals while target is present
 #define HAPTIC_PROFILE 4
 
 const uint8_t HAPTIC_EFFECT_STRONG = 50; // Buzz 4 - 100% (stronger than 47)
 const uint8_t HAPTIC_BURST_PULSES = 3;
-const unsigned long HAPTIC_COOLDOWN_MS = 1500;      // off-time between buzzes (ms)
+const unsigned long HAPTIC_COOLDOWN_MS = 1500;      // off-time between strong-match buzzes (ms)
+const unsigned long WEAK_HAPTIC_COOLDOWN_MS = 5000; // weaker cadence for uncertain matches
 const unsigned long HAPTIC_COOLDOWN_CLOSE_MS = 400; // used by profile 3 when RSSI is strong
 
 // RTP-mode tuning (Profile 4) — simple interval buzzer
@@ -104,19 +118,24 @@ bool hapticReady = false;
 struct TargetDetection
 {
   char mac[18];
-  char name[32];
+  char label[20];
   int rssi;
+  uint8_t confidence;
 };
 QueueHandle_t targetDetectionQueue = nullptr;
 
 String currentTargetMac = "";
-String currentTargetName = "";
+String currentTargetLabel = "";
+uint8_t currentTargetConfidence = 0;
 int currentTargetRssi = -127;
 bool targetDetectedInThisScan = false; // Reset when a new scan starts
 bool targetActive = false;
+uint8_t scansWithoutTarget = 0;
 
 // Variables to track what was LAST drawn to prevent flicker
 String lastDrawnMac = "";
+String lastDrawnLabel = "";
+uint8_t lastDrawnConfidence = 0;
 int lastDrawnRssi = -127;
 
 // --- HUZZAH32 WIRING NOTE ---
@@ -148,68 +167,48 @@ unsigned long lastDebounceTimeC = 0;
 const long debounceDelay = 50;
 
 // --- OLED FUNCTION ---
-void updateOLEDTarget(String name, String mac, int rssi, bool fullRefresh)
+void updateOLEDTarget(const String &label, const String &mac, int rssi,
+                      uint8_t confidence, bool fullRefresh)
 {
   if (!displayEnabled)
     return;
 
-  // 1. Handle the "Full Refresh" (When a new device is found or we just started)
   if (fullRefresh)
   {
     display.clearDisplay();
     display.setTextColor(SH110X_WHITE);
 
-    // Header
     display.setTextSize(1);
     display.setCursor(0, 0);
-    display.println("!!TARGET IDENTIFIED!!");
+    display.println(confidence >= STRONG_MATCH_CONFIDENCE ? "GLASSES SIGNATURE" : "WEAK BLE MATCH");
 
-    // Target Name and MAC
     display.setCursor(0, 13);
     display.setTextSize(2);
-    display.println(name);
+    display.println(label);
     display.setTextSize(1);
     display.setCursor(0, 33);
     display.println(mac);
 
-    // Draw the "Empty" Bar Outline (The background of the meter)
     display.drawRect(0, 55, 85, 8, SH110X_WHITE);
-
-    // Add the RSSI label so it's visible immediately on first detection
     display.setCursor(0, 45);
     display.print("RSSI: ");
   }
-  // 2. Handle the "Partial Update" (The "Rotating" RSSI effect)
   else
   {
-    // We use WHITE text with a BLACK background to "erase" the old numbers
-    // without clearing the whole screen.
     display.setTextColor(SH110X_WHITE, SH110X_BLACK);
-
-    // Clear the bar area by drawing a black rectangle over it
     display.fillRect(0, 55, 85, 8, SH110X_BLACK);
-
-    // Clear the RSSI text area
     display.setCursor(0, 45);
     display.print("RSSI: ");
   }
 
-  // --- DRAW THE DYNAMIC SIGNAL BAR ---
-  // Map RSSI from -100 (weak) to -30 (strong) to a bar width of 0 to 85 pixels
   int barWidth = map(rssi, -100, -30, 0, 85);
-  barWidth = constrain(barWidth, 0, 85); // Ensure it stays within bounds
+  barWidth = constrain(barWidth, 0, 85);
 
-  // Draw the filled part of the bar
   display.fillRect(0, 55, barWidth, 8, SH110X_WHITE);
-
-  // Redraw the outline to keep it looking sharp
   display.drawRect(0, 55, 85, 8, SH110X_WHITE);
-
-  // --- DRAW THE RSSI NUMBER ---
-  // Positioned at x=90 to sit to the right of the 85-pixel bar
   display.setCursor(90, 55);
   display.print(rssi);
-  display.print("dBm  "); // Extra spaces at the end "clean up" old digits
+  display.print("dBm  ");
 
   display.display();
 }
@@ -230,11 +229,14 @@ void triggerHaptic()
   if (!hapticReady)
     return;
 
-  unsigned long cooldown = HAPTIC_COOLDOWN_MS;
+  const bool strongMatch = currentTargetConfidence >= STRONG_MATCH_CONFIDENCE;
+  unsigned long cooldown = strongMatch ? HAPTIC_COOLDOWN_MS : WEAK_HAPTIC_COOLDOWN_MS;
 #if HAPTIC_PROFILE == 3
-  // Closer target = shorter cooldown. Map RSSI -90..-30 to 1500..400ms.
-  cooldown = map(currentTargetRssi, -90, -30, HAPTIC_COOLDOWN_MS, HAPTIC_COOLDOWN_CLOSE_MS);
-  cooldown = constrain(cooldown, HAPTIC_COOLDOWN_CLOSE_MS, HAPTIC_COOLDOWN_MS);
+  if (strongMatch)
+  {
+    cooldown = map(currentTargetRssi, -90, -30, HAPTIC_COOLDOWN_MS, HAPTIC_COOLDOWN_CLOSE_MS);
+    cooldown = constrain(cooldown, HAPTIC_COOLDOWN_CLOSE_MS, HAPTIC_COOLDOWN_MS);
+  }
 #endif
 
   unsigned long now = millis();
@@ -331,99 +333,161 @@ void showScanning(bool active)
   display.display();
 }
 
-// ————————————————————————————————————o————————————————————————————————o Meta signatures -->
-// ————————————————————————————————————o Match Meta BLE advertisement data —>
+struct MatchResult
+{
+  uint8_t confidence = 0;
+  const char *label = "";
+  const char *reason = "";
+  const char *gatedReason = nullptr;
+};
+
+void considerMatch(MatchResult &result, uint8_t confidence, const char *label, const char *reason)
+{
+  if (confidence > result.confidence)
+  {
+    result.confidence = confidence;
+    result.label = label;
+    result.reason = reason;
+  }
+}
+
+bool advertisesServiceUuid(BLEAdvertisedDevice &device, uint16_t uuid)
+{
+  BLEUUID expected(uuid);
+  for (int i = 0; i < device.getServiceUUIDCount(); ++i)
+  {
+    if (device.getServiceUUID(i).equals(expected))
+      return true;
+  }
+  for (int i = 0; i < device.getServiceDataUUIDCount(); ++i)
+  {
+    if (device.getServiceDataUUID(i).equals(expected))
+      return true;
+  }
+  return false;
+}
+
+bool containsGlassesToken(const uint8_t *data, size_t length)
+{
+  const size_t tokenLength = sizeof(META_GLASSES_TOKEN) - 1;
+  if (length < tokenLength)
+    return false;
+
+  for (size_t offset = 0; offset + tokenLength <= length; ++offset)
+  {
+    if (memcmp(data + offset, META_GLASSES_TOKEN, tokenLength) == 0)
+      return true;
+  }
+  return false;
+}
+
+void logAdvertisement(BLEAdvertisedDevice &device, const String &mac, const String &name,
+                      const MatchResult &match)
+{
+  const bool matched = match.confidence > 0;
+  const bool gated = !matched && match.gatedReason != nullptr;
+  if (!matched && !gated && !discoveryMode)
+    return;
+
+  const char *category = matched ? "MATCH" : gated ? "GATED" : "DISCOVERY";
+  Serial.printf("[%s] Name: %s | MAC: %s | AddrType: %d | RSSI: %d",
+                category, name.length() ? name.c_str() : "Unknown", mac.c_str(),
+                device.getAddressType(), device.getRSSI());
+  if (matched)
+    Serial.printf(" | Match: %s | Confidence: %u", match.reason, match.confidence);
+  else if (gated)
+    Serial.printf(" | Gate: %s", match.gatedReason);
+
+  Serial.print(" | Payload: ");
+  const uint8_t *payload = device.getPayload();
+  const size_t payloadLength = device.getPayloadLength();
+  for (size_t i = 0; i < payloadLength; ++i)
+    Serial.printf("%02X", payload[i]);
+  Serial.println();
+}
+
 class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
 {
   void onResult(BLEAdvertisedDevice advertisedDevice)
   {
     String foundMAC = String(advertisedDevice.getAddress().toString().c_str());
     String foundName = String(advertisedDevice.getName().c_str());
-    int rssi = advertisedDevice.getRSSI();
-
     foundMAC.toUpperCase();
+    MatchResult match;
 
-    // --- 1. MAC PREFIX CHECK ---
-    bool matchesMacPrefix = false;
-    for (const char *prefix : META_MAC_PREFIXES)
+    if (advertisesServiceUuid(advertisedDevice, META_QUEST_SERVICE_UUID))
+      match.gatedReason = "service UUID 0xFD5F requires a company-ID glasses token";
+
+    for (uint16_t serviceUuid : META_SERVICE_UUIDS)
     {
-      if (foundMAC.startsWith(prefix))
+      if (advertisesServiceUuid(advertisedDevice, serviceUuid))
       {
-        matchesMacPrefix = true;
+        considerMatch(match, CONFIDENCE_META, "Meta UUID", "Meta member service UUID");
         break;
       }
     }
 
-    // --- 2. COMPANY ID CHECK ---
-    bool matchesCompanyId = false;
     if (advertisedDevice.haveManufacturerData())
     {
       std::string manufacturerData = advertisedDevice.getManufacturerData();
       if (manufacturerData.length() >= 2)
       {
         const uint8_t *data = reinterpret_cast<const uint8_t *>(manufacturerData.data());
-        uint16_t companyId = (uint16_t)data[0] | ((uint16_t)data[1] << 8);
-        for (uint16_t metaCompanyId : META_COMPANY_IDS)
+        const size_t dataLength = manufacturerData.length();
+        const uint16_t companyId = (uint16_t)data[0] | ((uint16_t)data[1] << 8);
+        const bool metaCompany = companyId == META_COMPANY_ID || companyId == META_TECHNOLOGIES_COMPANY_ID;
+
+        if (enableExperimentalGlassesToken && metaCompany &&
+            containsGlassesToken(data + 2, dataLength - 2))
         {
-          if (companyId == metaCompanyId)
-          {
-            matchesCompanyId = true;
-            break;
-          }
+          considerMatch(match, CONFIDENCE_TOKEN, "Glasses?", "experimental META_RB_GLASS token");
         }
+
+        if (companyId == META_COMPANY_ID)
+          considerMatch(match, CONFIDENCE_META, "Meta/Quest", "Meta company ID 0x01AB");
+        else if (companyId == META_TECHNOLOGIES_COMPANY_ID)
+          match.gatedReason = "company ID 0x058E requires glasses token";
+        else if (companyId == LUXOTTICA_COMPANY_ID)
+          considerMatch(match, CONFIDENCE_LUXOTTICA, "Luxottica?", "Luxottica company ID 0x0D53");
       }
     }
 
-    // --- 3. SERVICE UUID CHECK ---
-    bool matchesService = advertisedDevice.isAdvertisingService(BLEUUID(META_SERVICE_UUID));
-
-    // --- 4. NAME HINT CHECK ---
     String normalizedName = foundName;
     normalizedName.toLowerCase();
-    bool matchesName = false;
     for (const char *nameHint : META_NAME_HINTS)
     {
-      String normalizedHint = String(nameHint);
-      normalizedHint.toLowerCase();
-      if (normalizedName.indexOf(normalizedHint) >= 0)
+      if (normalizedName.indexOf(nameHint) >= 0)
       {
-        matchesName = true;
+        considerMatch(match, CONFIDENCE_NAME, "Glasses ID", "glasses device-name hint");
         break;
       }
     }
 
-    // --- FINAL DECISION ---
-    // We only count a MAC Prefix match if the address is public.
-    // Everything else remains a simple "OR" match.
-    bool isPublicAddress = advertisedDevice.getAddressType() == BLE_ADDR_TYPE_PUBLIC;
-    bool isMetaDevice = (matchesMacPrefix && isPublicAddress) || matchesCompanyId || matchesService || matchesName;
-
-    if (isMetaDevice)
+    const bool isPublicAddress = advertisedDevice.getAddressType() == BLE_ADDR_TYPE_PUBLIC;
+    if (isPublicAddress)
     {
-      // 1. TARGET FOUND: Queue the latest detection for the main loop
-      String targetName = (foundName == "" || foundName == "Unknown") ? "Target" : foundName;
+      for (const char *prefix : META_MAC_PREFIXES)
+      {
+        if (foundMAC.startsWith(prefix))
+        {
+          considerMatch(match, CONFIDENCE_MAC, "Meta OUI", "public Meta MAC prefix");
+          break;
+        }
+      }
+    }
+
+    if (match.confidence > 0 && targetDetectionQueue != nullptr)
+    {
       TargetDetection detection = {};
       strncpy(detection.mac, foundMAC.c_str(), sizeof(detection.mac) - 1);
-      strncpy(detection.name, targetName.c_str(), sizeof(detection.name) - 1);
-      detection.rssi = rssi;
-      if (targetDetectionQueue != nullptr)
-      {
-        xQueueOverwrite(targetDetectionQueue, &detection);
-      }
+      strncpy(detection.label, match.label, sizeof(detection.label) - 1);
+      detection.rssi = advertisedDevice.getRSSI();
+      detection.confidence = match.confidence;
+      if (xQueueSend(targetDetectionQueue, &detection, 0) != pdTRUE)
+        Serial.println("[QUEUE] Detection dropped; queue full");
+    }
 
-      const char *matchReason = matchesCompanyId ? "company ID" : matchesService ? "service UUID"
-                                                              : matchesName      ? "device name"
-                                                                                 : "MAC prefix";
-      Serial.printf("[TARGET] Name: %s | MAC: %s | RSSI: %d | Match: %s\n",
-                    targetName.c_str(), foundMAC.c_str(), rssi, matchReason);
-    }
-    else if (discoveryMode)
-    {
-      // 2. DISCOVERY: Serial ONLY
-      String displayName = (foundName == "" || foundName == "Unknown") ? "Unknown" : foundName;
-      Serial.printf("[DISCOVERY] Name: %s | MAC: %s | RSSI: %d\n",
-                    displayName.c_str(), foundMAC.c_str(), rssi);
-    }
+    logAdvertisement(advertisedDevice, foundMAC, foundName, match);
   }
 };
 
@@ -433,13 +497,20 @@ void processTargetDetection()
     return;
 
   TargetDetection detection;
-  if (xQueueReceive(targetDetectionQueue, &detection, 0) != pdTRUE)
-    return;
-
-  targetDetectedInThisScan = true;
-  currentTargetMac = String(detection.mac);
-  currentTargetName = String(detection.name);
-  currentTargetRssi = detection.rssi;
+  while (xQueueReceive(targetDetectionQueue, &detection, 0) == pdTRUE)
+  {
+    const bool strongerMatch = detection.confidence > currentTargetConfidence;
+    const bool strongerSignal = detection.confidence == currentTargetConfidence &&
+                                detection.rssi > currentTargetRssi;
+    if (!targetDetectedInThisScan || strongerMatch || strongerSignal)
+    {
+      currentTargetMac = String(detection.mac);
+      currentTargetLabel = String(detection.label);
+      currentTargetConfidence = detection.confidence;
+      currentTargetRssi = detection.rssi;
+    }
+    targetDetectedInThisScan = true;
+  }
 }
 
 void setup()
@@ -508,7 +579,7 @@ void setup()
   }
 
   // --- BLE Scan Initialization ---
-  targetDetectionQueue = xQueueCreate(1, sizeof(TargetDetection));
+  targetDetectionQueue = xQueueCreate(16, sizeof(TargetDetection));
   if (targetDetectionQueue == nullptr)
   {
     Serial.println("ERROR: Could not create target detection queue.");
@@ -516,7 +587,7 @@ void setup()
   BLEDevice::init("");
   pBLEScan = BLEDevice::getScan();
   pBLEScan->setAdvertisedDeviceCallbacks(new MyAdvertisedDeviceCallbacks());
-  pBLEScan->setActiveScan(true);
+  pBLEScan->setActiveScan(false);
   pBLEScan->setInterval(100);
   pBLEScan->setWindow(99);
   Serial.println("BLE Scan Initialized.");
@@ -651,14 +722,21 @@ void loop()
 
     processTargetDetection();
 
-    // Reap a finished scan.
+    // Reap a finished scan and retain a match briefly through empty scans.
     if (scanFinished)
     {
       scanFinished = false;
       scanInProgress = false;
-      if (!targetDetectedInThisScan)
+      if (targetDetectedInThisScan)
       {
-        targetActive = false;
+        scansWithoutTarget = 0;
+      }
+      else if (targetActive)
+      {
+        if (scansWithoutTarget < TARGET_GRACE_SCANS)
+          ++scansWithoutTarget;
+        if (scansWithoutTarget >= TARGET_GRACE_SCANS)
+          targetActive = false;
       }
       pBLEScan->clearResults();
     }
@@ -666,16 +744,16 @@ void loop()
     if (targetDetectedInThisScan)
     {
       targetActive = true;
+      scansWithoutTarget = 0;
     }
 
-    // Keep the target screen visible between scans until a full scan finds no target.
     if (targetActive)
     {
       if (!displayEnabled)
       {
         displayEnabled = true;
         display.oled_command(SH110X_DISPLAYON);
-        Serial.println("\n[SYSTEM] Display On - Target Identified");
+        Serial.println("\n[SYSTEM] Display On - BLE match");
         lastDrawnMac = "";
       }
 
@@ -684,15 +762,20 @@ void loop()
         triggerHaptic();
       }
 
-      if (currentTargetMac != lastDrawnMac)
+      if (currentTargetMac != lastDrawnMac || currentTargetLabel != lastDrawnLabel ||
+          currentTargetConfidence != lastDrawnConfidence)
       {
-        updateOLEDTarget("Metasshole", currentTargetMac, currentTargetRssi, true);
+        updateOLEDTarget(currentTargetLabel, currentTargetMac, currentTargetRssi,
+                         currentTargetConfidence, true);
         lastDrawnMac = currentTargetMac;
+        lastDrawnLabel = currentTargetLabel;
+        lastDrawnConfidence = currentTargetConfidence;
         lastDrawnRssi = currentTargetRssi;
       }
       else if (abs(currentTargetRssi - lastDrawnRssi) >= 2)
       {
-        updateOLEDTarget("Metasshole", currentTargetMac, currentTargetRssi, false);
+        updateOLEDTarget(currentTargetLabel, currentTargetMac, currentTargetRssi,
+                         currentTargetConfidence, false);
         lastDrawnRssi = currentTargetRssi;
       }
     }

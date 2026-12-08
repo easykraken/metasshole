@@ -147,6 +147,11 @@ The haptic motor buzzes according to the active profile, and details are printed
 - Haptic driver: [Adafruit DRV2605 Library](https://github.com/adafruit/Adafruit_DRV2605_Library)
 - OLED driver: [Adafruit SH110X Library](https://github.com/adafruit/Adafruit_SH110X)
 
+## Follow up on
+
+- https://github.com/soyboitech/beacons
+- Can the board can be tracked? Does it advertise a fixed factory Bluetooth address?
+
 ## License
 
 This project is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full text.
