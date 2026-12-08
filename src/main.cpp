@@ -400,6 +400,15 @@ void enterDeepSleep()
 #endif
   }
 
+  display.oled_command(SH110X_DISPLAYON);
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SH110X_WHITE);
+  display.setCursor(0, 0);
+  display.println("Hibernating");
+  display.display();
+  delay(1100);
+
   displayEnabled = false;
   display.oled_command(SH110X_DISPLAYOFF);
 
