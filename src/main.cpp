@@ -80,11 +80,12 @@ Adafruit_DRV2605 drv;
 // 2 = triple burst of effect 50, 1500ms strong-match cooldown
 // 3 = triple burst of effect 50, strong-match cooldown shortens as target gets closer
 // 4 = RTP mode: fixed intensity, simple on/off intervals while target is present
+// 5 = RTP mode: fixed intensity and fixed on/off intervals for all matches
 #define HAPTIC_PROFILE 4
 
 const uint8_t HAPTIC_EFFECT_STRONG = 50; // Buzz 4 - 100% (stronger than 47)
 const uint8_t HAPTIC_BURST_PULSES = 3;
-const unsigned long HAPTIC_COOLDOWN_MS = 1500;      // off-time between strong-match buzzes (ms)
+const unsigned long HAPTIC_COOLDOWN_MS = 1000;      // off-time between strong-match buzzes (ms)
 const unsigned long WEAK_HAPTIC_COOLDOWN_MS = 5000; // weaker cadence for uncertain matches
 const unsigned long HAPTIC_COOLDOWN_CLOSE_MS = 400; // used by profile 3 when RSSI is strong
 
@@ -206,7 +207,7 @@ void updateOLEDTarget(const String &label, const String &mac, int rssi,
 
 void updateHapticPulse()
 {
-#if HAPTIC_PROFILE == 4
+#if HAPTIC_PROFILE == 4 || HAPTIC_PROFILE == 5
   if (hapticPulseActive && millis() - hapticPulseStartedAt >= HAPTIC_RTP_PULSE_MS)
   {
     drv.setRealtimeValue(0);
@@ -228,6 +229,8 @@ void triggerHaptic()
     cooldown = map(currentTargetRssi, -90, -30, HAPTIC_COOLDOWN_MS, HAPTIC_COOLDOWN_CLOSE_MS);
     cooldown = constrain(cooldown, HAPTIC_COOLDOWN_CLOSE_MS, HAPTIC_COOLDOWN_MS);
   }
+#elif HAPTIC_PROFILE == 5
+  cooldown = HAPTIC_COOLDOWN_MS;
 #endif
 
   unsigned long now = millis();
@@ -267,6 +270,15 @@ void triggerHaptic()
     hapticPulseStartedAt = now;
     hapticPulseActive = true;
     Serial.printf("[HAPTIC] Profile 4 - RTP intensity 0x%02X (%d), on %lums, off %lums\n",
+                  HAPTIC_RTP_INTENSITY, HAPTIC_RTP_INTENSITY,
+                  HAPTIC_RTP_PULSE_MS, cooldown);
+#elif HAPTIC_PROFILE == 5
+    // RTP mode: fixed intensity, simple on/off intervals.
+    // Tweak HAPTIC_RTP_INTENSITY up top: try 0x20, 0x30, 0x40, 0x50, 0x60.
+    drv.setRealtimeValue(HAPTIC_RTP_INTENSITY);
+    hapticPulseStartedAt = now;
+    hapticPulseActive = true;
+    Serial.printf("[HAPTIC] Profile 5 - RTP intensity 0x%02X (%d), on %lums, off %lums\n",
                   HAPTIC_RTP_INTENSITY, HAPTIC_RTP_INTENSITY,
                   HAPTIC_RTP_PULSE_MS, cooldown);
 #else
@@ -489,7 +501,7 @@ void setup()
   else
   {
     drv.selectLibrary(1); // Library 1 is for ERM (pancake vibration) motors
-#if HAPTIC_PROFILE == 4
+#if HAPTIC_PROFILE == 4 || HAPTIC_PROFILE == 5
     drv.setMode(DRV2605_MODE_REALTIME); // Real-Time Playback (RTP) for raw PWM intensity
     Serial.printf("SUCCESS: DRV2605 haptic driver initialized (RTP mode, profile %d).\n",
                   HAPTIC_PROFILE);
@@ -528,7 +540,7 @@ void enterDeepSleep()
 
   if (hapticReady)
   {
-#if HAPTIC_PROFILE == 4
+#if HAPTIC_PROFILE == 4 || HAPTIC_PROFILE == 5
     drv.setRealtimeValue(0);
     hapticPulseActive = false;
 #else
