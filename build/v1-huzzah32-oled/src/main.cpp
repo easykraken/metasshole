@@ -172,14 +172,15 @@ void updateOLEDTarget(const String &label, const String &mac, int rssi,
 
     display.setTextSize(1);
     display.setCursor(0, 0);
-    display.println(confidence >= STRONG_MATCH_CONFIDENCE ? "GLASSES SIGNATURE" : "WEAK BLE MATCH");
+    display.println("!METASSHOLE DETECTED!");
 
     display.setCursor(0, 13);
     display.setTextSize(2);
     display.println(label);
     display.setTextSize(1);
     display.setCursor(0, 33);
-    display.println(mac);
+    // display.println(mac);
+    display.println(confidence >= STRONG_MATCH_CONFIDENCE ? "GLASSES SIGNATURE" : "WEAK BLE MATCH");
 
     display.drawRect(0, 55, 85, 8, SH110X_WHITE);
     display.setCursor(0, 45);
@@ -570,7 +571,7 @@ void enterDeepSleep()
 void handleButtons()
 {
   int currentButtonA = digitalRead(BUTTON_A_PIN);
-  // int currentButtonB = digitalRead(BUTTON_B_PIN);
+  int currentButtonB = digitalRead(BUTTON_B_PIN);
   int currentButtonC = digitalRead(BUTTON_C_PIN);
 
   // Button A: Toggle display (active low)
@@ -592,21 +593,21 @@ void handleButtons()
   }
 
   // Button B: Toggle scanning/hunting (active low) - disabled for testing
-  // if (currentButtonB == LOW)
-  // {
-  //   if (!buttonBPressed && (millis() - lastDebounceTimeB) > debounceDelay)
-  //   {
-  //     buttonBPressed = true;
-  //     lastDebounceTimeB = millis();
-  //     scanningEnabled = !scanningEnabled;
-  //     Serial.printf("\n[SYSTEM] Hunting %s\n", scanningEnabled ? "Resumed" : "Paused");
-  //     lastDrawnMac = "";
-  //   }
-  // }
-  // else
-  // {
-  //   buttonBPressed = false;
-  // }
+  if (currentButtonB == LOW)
+  {
+    if (!buttonBPressed && (millis() - lastDebounceTimeB) > debounceDelay)
+    {
+      buttonBPressed = true;
+      lastDebounceTimeB = millis();
+      scanningEnabled = !scanningEnabled;
+      Serial.printf("\n[SYSTEM] Hunting %s\n", scanningEnabled ? "Resumed" : "Paused");
+      lastDrawnMac = "";
+    }
+  }
+  else
+  {
+    buttonBPressed = false;
+  }
 
   // Button C: Enter deep sleep; the next press wakes and reboots (active low)
   if (currentButtonC == LOW)
