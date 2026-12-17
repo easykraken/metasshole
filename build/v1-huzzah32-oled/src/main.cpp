@@ -138,8 +138,8 @@ int lastDrawnRssi = -127;
 // DRV2605L Haptic  I2C: SDA = GPIO23, SCL = GPIO22 (shared with OLED)
 //
 // The original HUZZAH32 has no onboard pushbuttons. The OLED FeatherWing
-// provides Button A on GPIO15 for display on/off and Button C on GPIO14 for
-// deep sleep/wake. Button B scanning pause/resume is disabled for testing.
+// provides Button A on GPIO15 for display on/off, Button B on GPIO32 for
+// cycling detection display tests, and Button C on GPIO14 for deep sleep/wake.
 //
 // --- BUTTON CONFIG ---
 #define BUTTON_A 15
@@ -157,6 +157,26 @@ unsigned long lastDebounceTimeA = 0;
 unsigned long lastDebounceTimeB = 0;
 unsigned long lastDebounceTimeC = 0;
 const long debounceDelay = 50;
+
+struct DetectionDisplayTest
+{
+  const char *label;
+  uint8_t confidence;
+};
+
+const DetectionDisplayTest DETECTION_DISPLAY_TESTS[] = {
+    {"Meta", 45},
+    {"Meta UUID", 45},
+    {"Meta OUI", 35},
+    {"Luxottica?", 49},
+    {"HeyCyan SDK", 65},
+    {"Glasses ID", 70},
+    {"Glasses?", 72},
+};
+const uint8_t DETECTION_DISPLAY_TEST_COUNT =
+    sizeof(DETECTION_DISPLAY_TESTS) / sizeof(DETECTION_DISPLAY_TESTS[0]);
+uint8_t detectionDisplayTestIndex = 0;
+bool detectionDisplayTestMode = false;
 
 // --- OLED FUNCTION ---
 void updateOLEDTarget(const String &label, const String &mac, int rssi,
@@ -203,6 +223,21 @@ void updateOLEDTarget(const String &label, const String &mac, int rssi,
   display.print("dBm  ");
 
   display.display();
+}
+
+void showDetectionDisplayTest()
+{
+  if (!displayEnabled)
+  {
+    displayEnabled = true;
+    display.oled_command(SH110X_DISPLAYON);
+  }
+
+  const DetectionDisplayTest &test = DETECTION_DISPLAY_TESTS[detectionDisplayTestIndex];
+  updateOLEDTarget(test.label, "TEST DISPLAY", -50, test.confidence, true);
+  lastDrawnMac = "";
+  Serial.printf("\n[TEST] Detection display %u/%u: %s\n",
+                detectionDisplayTestIndex + 1, DETECTION_DISPLAY_TEST_COUNT, test.label);
 }
 
 void updateHapticPulse()
@@ -570,7 +605,7 @@ void enterDeepSleep()
 void handleButtons()
 {
   int currentButtonA = digitalRead(BUTTON_A_PIN);
-  // int currentButtonB = digitalRead(BUTTON_B_PIN);
+  int currentButtonB = digitalRead(BUTTON_B_PIN);
   int currentButtonC = digitalRead(BUTTON_C_PIN);
 
   // Button A: Toggle display (active low)
@@ -591,22 +626,28 @@ void handleButtons()
     buttonAPressed = false;
   }
 
-  // Button B: Toggle scanning/hunting (active low) - disabled for testing
-  // if (currentButtonB == LOW)
-  // {
-  //   if (!buttonBPressed && (millis() - lastDebounceTimeB) > debounceDelay)
-  //   {
-  //     buttonBPressed = true;
-  //     lastDebounceTimeB = millis();
-  //     scanningEnabled = !scanningEnabled;
-  //     Serial.printf("\n[SYSTEM] Hunting %s\n", scanningEnabled ? "Resumed" : "Paused");
-  //     lastDrawnMac = "";
-  //   }
-  // }
-  // else
-  // {
-  //   buttonBPressed = false;
-  // }
+  // Button B: Cycle through detection display messages (active low)
+  if (currentButtonB == LOW)
+  {
+    if (!buttonBPressed && (millis() - lastDebounceTimeB) > debounceDelay)
+    {
+      buttonBPressed = true;
+      lastDebounceTimeB = millis();
+      if (detectionDisplayTestMode)
+      {
+        detectionDisplayTestIndex = (detectionDisplayTestIndex + 1) % DETECTION_DISPLAY_TEST_COUNT;
+      }
+      else
+      {
+        detectionDisplayTestMode = true;
+      }
+      showDetectionDisplayTest();
+    }
+  }
+  else
+  {
+    buttonBPressed = false;
+  }
 
   // Button C: Enter deep sleep; the next press wakes and reboots (active low)
   if (currentButtonC == LOW)
@@ -681,6 +722,9 @@ void loop()
       targetActive = true;
       scansWithoutTarget = 0;
     }
+
+    if (detectionDisplayTestMode)
+      return;
 
     if (targetActive)
     {
