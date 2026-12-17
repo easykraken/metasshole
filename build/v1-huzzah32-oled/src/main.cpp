@@ -138,8 +138,8 @@ int lastDrawnRssi = -127;
 // DRV2605L Haptic  I2C: SDA = GPIO23, SCL = GPIO22 (shared with OLED)
 //
 // The original HUZZAH32 has no onboard pushbuttons. The OLED FeatherWing
-// provides Button A on GPIO15 for display on/off, Button B on GPIO32 for
-// scanning pause/resume, and Button C on GPIO14 for deep sleep/wake.
+// provides Button A on GPIO15 for display on/off and Button C on GPIO14 for
+// deep sleep/wake. Button B scanning pause/resume is disabled for testing.
 //
 // --- BUTTON CONFIG ---
 #define BUTTON_A 15
@@ -570,7 +570,7 @@ void enterDeepSleep()
 void handleButtons()
 {
   int currentButtonA = digitalRead(BUTTON_A_PIN);
-  int currentButtonB = digitalRead(BUTTON_B_PIN);
+  // int currentButtonB = digitalRead(BUTTON_B_PIN);
   int currentButtonC = digitalRead(BUTTON_C_PIN);
 
   // Button A: Toggle display (active low)
@@ -591,22 +591,22 @@ void handleButtons()
     buttonAPressed = false;
   }
 
-  // Button B: Toggle scanning/hunting (active low)
-  if (currentButtonB == LOW)
-  {
-    if (!buttonBPressed && (millis() - lastDebounceTimeB) > debounceDelay)
-    {
-      buttonBPressed = true;
-      lastDebounceTimeB = millis();
-      scanningEnabled = !scanningEnabled;
-      Serial.printf("\n[SYSTEM] Hunting %s\n", scanningEnabled ? "Resumed" : "Paused");
-      lastDrawnMac = "";
-    }
-  }
-  else
-  {
-    buttonBPressed = false;
-  }
+  // Button B: Toggle scanning/hunting (active low) - disabled for testing
+  // if (currentButtonB == LOW)
+  // {
+  //   if (!buttonBPressed && (millis() - lastDebounceTimeB) > debounceDelay)
+  //   {
+  //     buttonBPressed = true;
+  //     lastDebounceTimeB = millis();
+  //     scanningEnabled = !scanningEnabled;
+  //     Serial.printf("\n[SYSTEM] Hunting %s\n", scanningEnabled ? "Resumed" : "Paused");
+  //     lastDrawnMac = "";
+  //   }
+  // }
+  // else
+  // {
+  //   buttonBPressed = false;
+  // }
 
   // Button C: Enter deep sleep; the next press wakes and reboots (active low)
   if (currentButtonC == LOW)
