@@ -95,7 +95,7 @@ void considerManufacturerData(const uint8_t *data, size_t dataLength,
   }
 
   if (companyId == META_COMPANY_ID)
-    considerMatch(match, CONFIDENCE_META, "Meta/Quest", "Meta company ID 0x01AB");
+    considerMatch(match, CONFIDENCE_META, "Meta", "Meta company ID 0x01AB");
   else if (companyId == META_TECHNOLOGIES_COMPANY_ID)
     setGatedReason(match, "company ID 0x058E requires glasses token");
   else if (companyId == LUXOTTICA_COMPANY_ID)
