@@ -81,7 +81,7 @@ Adafruit_DRV2605 drv;
 // 3 = triple burst of effect 50, strong-match cooldown shortens as target gets closer
 // 4 = RTP mode: fixed intensity, simple on/off intervals while target is present
 // 5 = RTP mode: fixed intensity and fixed on/off intervals for all matches
-#define HAPTIC_PROFILE 4
+#define HAPTIC_PROFILE 5
 
 const uint8_t HAPTIC_EFFECT_STRONG = 50; // Buzz 4 - 100% (stronger than 47)
 const uint8_t HAPTIC_BURST_PULSES = 3;
